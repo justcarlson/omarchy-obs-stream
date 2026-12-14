@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.justcarlson.obs-stream",
+  "name": "OBS Stream Controls",
+  "version": "1.0.0",
+  "author": "justcarlson",
+  "license": "MIT",
+  "description": "OBS Studio bar status pill and keyboard-driven control panel: OBS-only mic mute (keeps PipeWire and dictation active), scene switcher, stream and recording controls, chapter markers, lower-third trigger, and Hyprland hotkey IPC.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "OBS Stream",
+    "description": "OBS Studio status pill and streaming controls panel",
+    "category": "Media",
+    "allowMultiple": false,
+    "defaultSection": "centerBegin"
+  }
+}
