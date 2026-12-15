@@ -1,0 +1,43 @@
+#!/bin/sh
+# Launcher for the OBS Stream Controls engine.
+#
+# Prefers a compiled `obs-stream-engine` next to this script. Otherwise it runs
+# the TypeScript source with Bun. Arguments pass through unchanged:
+#   obs-stream-bridge --watch [--mic-input X] [--desktop-input Y]
+#                     [--lower-third-source Z] [--panic-scene W]
+#   obs-stream-bridge --status
+
+SELF=$0
+case "$SELF" in
+  */*) ;;
+  *) SELF=$(command -v -- "$SELF") ;;
+esac
+BIN_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd -P) || exit 1
+PLUGIN_DIR=$(dirname -- "$BIN_DIR")
+
+if [ -x "$BIN_DIR/obs-stream-engine" ]; then
+  exec "$BIN_DIR/obs-stream-engine" "$@"
+fi
+
+BUN=$(command -v bun 2>/dev/null)
+if [ -z "$BUN" ]; then
+  for candidate in \
+    "$HOME/.local/share/mise/shims/bun" \
+    "$HOME/.local/share/vite-plus/bin/bun" \
+    "$HOME/.bun/bin/bun" \
+    /usr/local/bin/bun \
+    /usr/bin/bun
+  do
+    if [ -x "$candidate" ]; then
+      BUN=$candidate
+      break
+    fi
+  done
+fi
+
+if [ -z "$BUN" ]; then
+  echo "obs-stream-bridge: Bun is required. Install it from https://bun.sh" >&2
+  exit 127
+fi
+
+exec "$BUN" run "$PLUGIN_DIR/engine/src/main.ts" "$@"

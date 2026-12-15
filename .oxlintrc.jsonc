@@ -1,0 +1,23 @@
+{
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/await-thenable": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/no-unnecessary-condition": "error",
+    "typescript/no-unnecessary-type-assertion": "error",
+    "typescript/switch-exhaustiveness-check": "error",
+    "eslint/complexity": ["error", 20],
+    "eslint/max-depth": ["error", 4],
+    "eslint/no-empty": "error",
+    "eslint/no-unused-vars": "error"
+  },
+  "overrides": [
+    {
+      // The OBS command dispatcher and the fake desktop are flat tables of cases, one branch per command.
+      "files": ["engine/src/obs.ts", "engine/test/support/*.ts"],
+      "rules": { "eslint/complexity": "off" }
+    }
+  ],
+  "ignorePatterns": ["node_modules/", ".claude/", ".proof/", "bun.lock", "Store.js", "Panel.qml", "PanelBody.qml"]
+}
