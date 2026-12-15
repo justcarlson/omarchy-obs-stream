@@ -7,7 +7,7 @@
  * The Lua reader is strict on purpose: a rule chunk that does not have the exact
  * expected shape is an error, the way a Lua syntax error is in Hyprland.
  */
-import { Effect, Layer } from "effect"
+import { Cause, Effect, Layer, Queue, Stream } from "effect"
 import { Shell, ShellError } from "../../src/shell.ts"
 
 // --- Lua ----------------------------------------------------------------------
@@ -91,6 +91,14 @@ export interface DesktopSinkInput {
   app: string
 }
 
+export interface HexDesktopOptions {
+  readonly installed?: boolean
+  readonly running?: boolean
+  readonly duckVolume?: number
+  /** Simulate `hex logs` exiting immediately because `live.ndjson` does not exist yet. */
+  readonly logsMissing?: boolean
+}
+
 export interface DesktopOptions {
   readonly dnd?: boolean
   readonly stayAwake?: boolean
@@ -99,8 +107,24 @@ export interface DesktopOptions {
   readonly sinkInputs?: ReadonlyArray<DesktopSinkInput>
   readonly clients?: ReadonlyArray<DesktopClient>
   readonly focused?: string
+  readonly hex?: HexDesktopOptions
   /** Say how a call fails. `exit` returns exit code 1, `missing` is a binary that is not installed. */
   readonly fail?: (command: string, args: ReadonlyArray<string>) => "exit" | "missing" | undefined
+}
+
+export interface HexDesktopController {
+  installed: boolean
+  running: boolean
+  duckVolume: number
+  logsMissing: boolean
+  /** Number of times `hex logs -n 0 --follow` was attached. */
+  readonly followStarts: () => number
+  /** Push a raw line to the active `hex logs --follow` stream. */
+  readonly pushLine: (line: string) => void
+  /** Push a JSON event to the active `hex logs --follow` stream. */
+  readonly emit: (event: Record<string, unknown>) => void
+  /** Terminate the active `hex logs --follow` stream to simulate a crash or rotation. */
+  readonly closeFollow: () => void
 }
 
 export interface Desktop {
@@ -121,6 +145,8 @@ export interface Desktop {
   readonly evals: Array<string>
   /** Rules that are on right now, by name. */
   readonly rules: Map<string, ActiveRule>
+  /** Fake Hex CLI state and log stream controls. */
+  readonly hex: HexDesktopController
   /** Change how calls fail while a test runs. */
   fail: NonNullable<DesktopOptions["fail"]>
   readonly layer: Layer.Layer<Shell>
@@ -142,14 +168,62 @@ export const makeDesktop = (options: DesktopOptions = {}): Desktop => {
   const calls: Array<string> = []
   const evals: Array<string> = []
   const rules = new Map<string, ActiveRule>()
+  const hexState = {
+    installed: options.hex?.installed ?? false,
+    running: options.hex?.running ?? true,
+    duckVolume: options.hex?.duckVolume ?? 0.2,
+    logsMissing: options.hex?.logsMissing ?? false,
+  }
+  let hexFollowStarts = 0
+  let hexQueue: Queue.Queue<string, Cause.Done> | undefined
+  const hex: HexDesktopController = {
+    get installed() {
+      return hexState.installed
+    },
+    set installed(value: boolean) {
+      hexState.installed = value
+    },
+    get running() {
+      return hexState.running
+    },
+    set running(value: boolean) {
+      hexState.running = value
+    },
+    get duckVolume() {
+      return hexState.duckVolume
+    },
+    set duckVolume(value: number) {
+      hexState.duckVolume = value
+    },
+    get logsMissing() {
+      return hexState.logsMissing
+    },
+    set logsMissing(value: boolean) {
+      hexState.logsMissing = value
+    },
+    followStarts: () => hexFollowStarts,
+    pushLine: (line) => {
+      if (hexQueue !== undefined) Queue.offerUnsafe(hexQueue, line)
+    },
+    emit: (event) => {
+      if (hexQueue !== undefined) Queue.offerUnsafe(hexQueue, JSON.stringify(event))
+    },
+    closeFollow: () => {
+      if (hexQueue !== undefined) {
+        Queue.endUnsafe(hexQueue)
+        hexQueue = undefined
+      }
+    },
+  }
   const desktop: Desktop = {
     state,
     calls,
     evals,
     rules,
+    hex,
     fail: options.fail ?? (() => undefined),
     get layer() {
-      return Layer.succeed(Shell, Shell.of({ run }))
+      return Layer.succeed(Shell, Shell.of({ run, spawnLines }))
     },
   }
 
@@ -286,10 +360,52 @@ export const makeDesktop = (options: DesktopOptions = {}): Desktop => {
           }
           return Effect.succeed({ exitCode: 2, stdout: "" })
         }
+        case "hex": {
+          if (!hexState.installed) return Effect.fail(new ShellError({ command, message: "not found" }))
+          if (!hexState.running) return Effect.succeed({ exitCode: 3, stdout: "" })
+          if (key === "hex settings get recording_duck_volume --json") {
+            return Effect.succeed(
+              json({
+                version: 6,
+                status: "settings",
+                settings: [
+                  {
+                    key: "recording_duck_volume",
+                    value: hexState.duckVolume,
+                    kind: "number",
+                    writable: true,
+                    available: true,
+                  },
+                ],
+              }),
+            )
+          }
+          return Effect.succeed({ exitCode: 2, stdout: "" })
+        }
         default:
           return Effect.fail(new ShellError({ command, message: "not found" }))
       }
     })
+
+  const spawnLines = (command: string, args: ReadonlyArray<string>): Stream.Stream<string, ShellError> =>
+    Stream.unwrap(
+      Effect.suspend(() => {
+        calls.push([command, ...args].join(" "))
+        const failure = desktop.fail(command, args)
+        if (failure === "missing") return Effect.fail(new ShellError({ command, message: "not found" }))
+        if (command !== "hex" || !hexState.installed) {
+          return Effect.fail(new ShellError({ command, message: "not found" }))
+        }
+        hexFollowStarts += 1
+        if (hexState.logsMissing) return Effect.succeed(Stream.empty)
+        return Queue.unbounded<string, Cause.Done>().pipe(
+          Effect.map((queue) => {
+            hexQueue = queue
+            return Stream.fromQueue(queue)
+          }),
+        )
+      }),
+    )
 
   return desktop
 }

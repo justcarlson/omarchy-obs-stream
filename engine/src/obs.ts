@@ -70,6 +70,11 @@ export interface PanicResult {
   readonly message: string
 }
 
+export interface DesktopVolume {
+  readonly inputName: string
+  readonly volumeMul: number
+}
+
 export const emptyObsState = (error = ""): ObsState => ({
   connected: false,
   streaming: false,
@@ -148,12 +153,14 @@ const ToggleData = Schema.Struct({
   outputPaused: Schema.optionalKey(Schema.Boolean),
 })
 const MuteData = Schema.Struct({ inputMuted: Schema.optionalKey(Schema.Boolean) })
+const VolumeData = Schema.Struct({ inputVolumeMul: Schema.optionalKey(Schema.Finite) })
 const EventBody = Schema.Struct({
   eventType: Schema.String,
   eventData: Schema.optionalKey(
     Schema.Struct({
       inputName: Schema.optionalKey(Schema.String),
       inputMuted: Schema.optionalKey(Schema.Boolean),
+      inputVolumeMul: Schema.optionalKey(Schema.Finite),
       sceneName: Schema.optionalKey(Schema.String),
       outputActive: Schema.optionalKey(Schema.Boolean),
       outputState: Schema.optionalKey(Schema.String),
@@ -187,6 +194,7 @@ const noScenes: typeof SceneListData.Type = {}
 const noOutput: typeof OutputStatusData.Type = {}
 const decodeToggle = Schema.decodeUnknownOption(ToggleData)
 const decodeMute = Schema.decodeUnknownOption(MuteData)
+const decodeVolume = Schema.decodeUnknownOption(VolumeData)
 const decodeEventBody = Schema.decodeUnknownOption(EventBody)
 const decodeResponseBody = Schema.decodeUnknownOption(ResponseBody)
 const decodeHello = Schema.decodeUnknownOption(HelloBody)
@@ -295,6 +303,12 @@ export class Obs extends Context.Service<
       readonly scene: string
       readonly micMuted: boolean
     }) => Effect.Effect<PanicResult>
+    /** Read the OBS desktop audio input's name and linear volume multiplier. `None` when unreachable. */
+    readonly getDesktopVolume: (inputName?: string) => Effect.Effect<Option.Option<DesktopVolume>>
+    /** Set the OBS desktop audio input's linear volume multiplier. Returns `true` when OBS accepted it. */
+    readonly setDesktopVolume: (volumeMul: number, inputName?: string) => Effect.Effect<boolean>
+    /** Stream of `InputVolumeChanged` events from OBS. */
+    readonly volumeChanges: Stream.Stream<DesktopVolume>
     /** Connect once, read the state and close. For `--status`. */
     readonly snapshotOnce: Effect.Effect<ObsState>
   }
@@ -307,6 +321,7 @@ export class Obs extends Context.Service<
         const paths = yield* Paths
         const lock = Semaphore.makeUnsafe(1)
         const pubsub = yield* PubSub.unbounded<ObsState>()
+        const volumePubSub = yield* PubSub.unbounded<DesktopVolume>()
         const events = yield* Queue.unbounded<InternalEvent>()
 
         // --- Mutable client state. Only code holding `lock` changes it. -----
@@ -719,6 +734,15 @@ export class Obs extends Context.Service<
                 else return
                 break
               }
+              case "InputVolumeChanged": {
+                if (ed.inputName !== undefined && ed.inputVolumeMul !== undefined) {
+                  PubSub.publishUnsafe(volumePubSub, {
+                    inputName: ed.inputName,
+                    volumeMul: ed.inputVolumeMul,
+                  })
+                }
+                return
+              }
               case "CurrentProgramSceneChanged": {
                 const scene = cleanStr(ed.sceneName ?? "")
                 set({ currentScene: scene })
@@ -1064,6 +1088,43 @@ export class Obs extends Context.Service<
             }),
           )
 
+        // --- Desktop volume (dictation ducking) -----------------------------
+
+        const getDesktopVolume = (inputName?: string): Effect.Effect<Option.Option<DesktopVolume>> =>
+          lock.withPermits(1)(
+            Effect.gen(function* () {
+              if (conn === undefined) return Option.none<DesktopVolume>()
+              const target = inputName ?? desktopInput
+              if (target === "") return Option.none<DesktopVolume>()
+              const result = yield* Effect.result(request("GetInputVolume", { inputName: target }))
+              if (result._tag === "Failure") {
+                if (result.failure._tag === "ObsSocketError") yield* disconnect("")
+                return Option.none<DesktopVolume>()
+              }
+              const mul = Option.getOrUndefined(decodeVolume(result.success))?.inputVolumeMul
+              return mul === undefined
+                ? Option.none<DesktopVolume>()
+                : Option.some({ inputName: target, volumeMul: mul })
+            }),
+          )
+
+        const setDesktopVolume = (volumeMul: number, inputName?: string): Effect.Effect<boolean> =>
+          lock.withPermits(1)(
+            Effect.gen(function* () {
+              if (conn === undefined) return false
+              const target = inputName ?? desktopInput
+              if (target === "") return false
+              const result = yield* Effect.result(
+                request("SetInputVolume", { inputName: target, inputVolumeMul: volumeMul }),
+              )
+              if (result._tag === "Failure") {
+                if (result.failure._tag === "ObsSocketError") yield* disconnect("")
+                return false
+              }
+              return true
+            }),
+          )
+
         // --- Background loop ------------------------------------------------
 
         const tick = Effect.gen(function* () {
@@ -1122,6 +1183,9 @@ export class Obs extends Context.Service<
           command,
           panicEngage,
           panicRestore,
+          getDesktopVolume,
+          setDesktopVolume,
+          volumeChanges: Stream.fromPubSub(volumePubSub),
           snapshotOnce,
         })
       }),

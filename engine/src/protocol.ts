@@ -139,6 +139,10 @@ export const PrivacyConfig = Schema.Struct({
   muteChatAudio: Schema.optionalKey(Schema.Boolean),
   /** OBS scene used by the panic button. */
   panicScene: Schema.optionalKey(Schema.String),
+  /** Duck OBS desktop audio while Hex dictation is recording. Defaults to `true`. */
+  duckOnDictation: Schema.optionalKey(Schema.Boolean),
+  /** Optional override for the OBS duck factor (0–1). Defaults to Hex's `recording_duck_volume`, then `0.2`. */
+  duckVolume: Schema.optionalKey(Schema.Finite),
 })
 export type PrivacyConfig = typeof PrivacyConfig.Type
 
@@ -165,6 +169,14 @@ export const RecoverySnapshot = Schema.Struct({
   ),
   /** Names of Hyprland rules that Stream Mode enabled. */
   cloakRules: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** OBS desktop audio volume saved before Hex dictation ducked it. */
+  desktopDuck: Schema.optionalKey(
+    Schema.Struct({
+      inputName: Schema.String,
+      priorVolumeMul: Schema.Finite,
+      duckedVolumeMul: Schema.Finite,
+    }),
+  ),
 })
 export type RecoverySnapshot = typeof RecoverySnapshot.Type
 

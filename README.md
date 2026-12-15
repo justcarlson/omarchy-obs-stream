@@ -9,6 +9,7 @@ Plugin ID: `io.github.justcarlson.obs-stream`
 ## Features
 
 - **OBS-only Mic Mute**: toggles your OBS microphone input (`ToggleInputMute`) without touching PipeWire, so system dictation and other desktop apps keep receiving your microphone while your stream is muted.
+- **Hex Dictation Audio Ducking**: lowers the OBS desktop audio input while [Hex](https://hex.kitlangton.com) records a dictation (multiplying the current volume by Hex's `recording_duck_volume`, falling back to `0.2`) and restores the exact prior volume afterward without changing mute state. Stays quietly off when Hex is not installed, respects manual volume changes made during a duck, and recovers cleanly across OBS reconnects or engine restarts.
 - **Unmistakable Bar Status**: shows `LIVE MM:SS`, `LIVE·REC MM:SS`, `REC MM:SS`, `PAUSED MM:SS`, or `MUTED MM:SS` in the bar's urgent color when live, recording, or muted, and stays quiet and dimmed when OBS is closed.
 - **Scene Switcher**: two-column scene grid (automatically hides helper scenes named `[Like This]`) with `1`–`9` keyboard shortcuts and global next/previous scene hotkeys.
 - **Safe Stream & Recording Controls**: two-step stop confirmation inside the panel to prevent accidentally ending a live broadcast, plus Pause/Resume for recordings.
@@ -119,11 +120,14 @@ Create `~/.config/omarchy/obs-stream-privacy.json`. Every key is optional. A mis
   "disableDefaultLayers": false,
   "disableDefaultWindows": false,
   "muteChatAudio": true,
-  "panicScene": "Be Right Back"
+  "panicScene": "Be Right Back",
+  "duckOnDictation": true
 }
 ```
 
 `extraLayers` are layer-shell namespaces, matched exactly. `extraWindowClasses` and `extraWindowTitles` are case-insensitive regular expressions (classes match the whole class, titles match anywhere). The engine escapes every value before it reaches Hyprland, so a pattern can never run as code.
+
+`duckOnDictation` (default `true`) ducks OBS's configured `desktopInput` while Hex is recording a dictation (`hex logs -n 0 --follow`), even when Stream Mode itself is idle. Set an optional `"duckVolume"` number (`0`–`1`) to override Hex's `recording_duck_volume` setting (default fallback `0.2`). Before ducking, the prior volume is saved in `~/.local/state/omarchy/obs-stream-mode.json` so a crash or OBS reconnect never leaves desktop audio stuck lowered.
 
 ### Engine commands
 

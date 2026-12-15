@@ -3,7 +3,7 @@ import { loadPrivacyConfig } from "./config.ts"
 import { Hygiene } from "./hygiene.ts"
 import { buildPlan, Hyprland, ruleCount, type HyprlandError } from "./hyprland.ts"
 import { Paths } from "./paths.ts"
-import { RecoveryStore } from "./recovery.ts"
+import { hasStreamModeEntries, RecoveryStore } from "./recovery.ts"
 
 /** What Stream Mode changed on the desktop. The machine copies this into its context. */
 export interface StreamModeReport {
@@ -130,7 +130,9 @@ export class StreamModeEffects extends Context.Service<
         recover: lock.withPermits(1)(
           Effect.gen(function* () {
             const leftover = yield* store.load
-            if (Option.isNone(leftover)) return Option.none<StreamModeReport>()
+            if (Option.isNone(leftover) || !hasStreamModeEntries(leftover.value)) {
+              return Option.none<StreamModeReport>()
+            }
             return Option.some(yield* exit)
           }),
         ),
