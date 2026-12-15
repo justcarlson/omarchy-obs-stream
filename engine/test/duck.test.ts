@@ -83,6 +83,33 @@ describe("Hex dictation audio ducking", () => {
     }),
   )
 
+  live("ignores earlier dictation completion phases arriving while a new dictation is recording", () =>
+    Effect.gen(function* () {
+      const env = yield* makeEnv({
+        obs: { desktopVolumeMul: 1.0 },
+        desktop: { hex: { installed: true, duckVolume: 0.2 } },
+      })
+      const engine = yield* startConnected(env)
+      yield* engine.until("hex logs attached", () => env.desktop.hex.followStarts() === 1)
+
+      startDictation(env)
+      yield* engine.until("ducked to 0.2", () => closeTo(env.obs.state.desktopVolumeMul, 0.2))
+      expect(env.obs.requestsOf("SetInputVolume")).toHaveLength(1)
+
+      // Earlier dictation finishes transcribing (or Paste Last fires) while this capture is still active.
+      env.desktop.hex.emit({ kind: "dictation", phase: "pasted", text: "" })
+      env.desktop.hex.emit({ kind: "dictation", phase: "repasted", text: "" })
+      env.desktop.hex.emit({ kind: "state", state: "dictating", device: "Default Audio Device" })
+      yield* Effect.sleep("150 millis")
+      expect(closeTo(env.obs.state.desktopVolumeMul, 0.2)).toBe(true)
+      expect(env.obs.requestsOf("SetInputVolume")).toHaveLength(1)
+
+      finishDictation(env)
+      yield* engine.until("restored to 1.0", () => closeTo(env.obs.state.desktopVolumeMul, 1.0))
+      expect(env.obs.requestsOf("SetInputVolume")).toHaveLength(2)
+    }),
+  )
+
   live("falls back to 0.2 when Hex is not running for settings reads", () =>
     Effect.gen(function* () {
       const env = yield* makeEnv({

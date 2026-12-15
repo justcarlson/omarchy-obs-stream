@@ -14,7 +14,6 @@ export type HexDictationEvent = { readonly kind: "dictating" } | { readonly kind
 const HexLogLine = Schema.Struct({
   kind: Schema.String,
   state: Schema.optionalKey(Schema.String),
-  phase: Schema.optionalKey(Schema.String),
 })
 const decodeLogLine = Schema.decodeUnknownOption(Schema.fromJsonString(HexLogLine))
 
@@ -36,8 +35,10 @@ export const parseDuckVolume = (value: unknown): Option.Option<number> =>
 
 /**
  * Map one line from Hex's `live.ndjson` event log to a dictation transition.
- * `state: "dictating"` and `dictation: "started"` begin ducking; any other
- * state, dictation phase, or `session_started` ends it.
+ * Only authoritative `state` lines (`state === "dictating"` vs any other state)
+ * and `session_started` drive transitions; `dictation` phase lines from an
+ * earlier transcription job or Paste Last are ignored so they never un-duck a
+ * recording already in progress.
  */
 export const classifyHexLogLine = (line: string): Option.Option<HexDictationEvent> => {
   const parsed = decodeLogLine(line)
@@ -45,9 +46,6 @@ export const classifyHexLogLine = (line: string): Option.Option<HexDictationEven
   const entry = parsed.value
   if (entry.kind === "state" && entry.state !== undefined) {
     return Option.some({ kind: entry.state === "dictating" ? "dictating" : "idle" })
-  }
-  if (entry.kind === "dictation" && entry.phase !== undefined) {
-    return Option.some({ kind: entry.phase === "started" ? "dictating" : "idle" })
   }
   if (entry.kind === "session_started") {
     return Option.some({ kind: "idle" })
