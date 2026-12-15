@@ -93,8 +93,9 @@ Stream Mode keeps private things off your stream. The engine (`bin/obs-stream-br
 
 **While Stream Mode is on**, the engine:
 
-- hides the Omarchy bar, notification and menu overlays, password managers, chat apps and mail or secret-looking window titles from screen capture, using live Hyprland rules (`hyprctl eval`, never `hyprctl reload`);
-- turns on Do Not Disturb and stay-awake, and mutes chat apps in PipeWire (muted by you before: left alone);
+- hides the Omarchy bar cleanly via `omarchy-toggle-bar` (full-bleed desktop capture with no black top strip);
+- cloaks ephemeral secret overlays (`omacast`, clipboard, polkit, fingerprint, Wi-Fi QR, reminders), password managers, chat apps, and mail or secret-looking window titles from screen capture using live Hyprland rules (`hyprctl eval`, never `hyprctl reload`);
+- turns on Do Not Disturb, dismisses visible notification toasts, enables stay-awake, and mutes chat apps in PipeWire (muted by you before: left alone);
 - resets night light so colors match on stream.
 
 Everything it changed goes back when Stream Mode ends. Before it changes anything it saves a private recovery file (`~/.local/state/omarchy/obs-stream-mode.json`, mode `0600`). If the engine crashes, the next start undoes what was left. A summary for other tools is kept in `~/.local/state/omarchy/stream-mode.json` (`active`, `mode`, `panicActive`, `cloakedRuleCount`, `cloakedWindowCount`, `updatedAt`).

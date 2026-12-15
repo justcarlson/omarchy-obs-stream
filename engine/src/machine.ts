@@ -17,6 +17,8 @@ export type LastOp = typeof LastOp.Type
 
 export const MachineContext = Schema.Struct({
   mode: StreamModeMode,
+  /** Configured auto-activate default so toggling off a dry-run can re-arm auto. */
+  autoActivate: Schema.Boolean,
   /** True while Stream Mode is on. Always derived by `deriveActive`. */
   active: Schema.Boolean,
   panicScene: Schema.String,
@@ -68,6 +70,7 @@ export const deriveActive = (
 export const initialContext = (input: MachineInput): MachineContext => {
   const base = {
     mode: input.autoActivate ? ("auto" as const) : ("off" as const),
+    autoActivate: input.autoActivate,
     panicScene: input.panicScene,
     panic: null,
     obsConnected: false,
@@ -133,7 +136,6 @@ export const streamModeSetup = setupEffect({
         cloakedRuleCount: Schema.Finite,
         cloakedWindowCount: Schema.Finite,
         focusedWindowCloaked: Schema.Boolean,
-        barCloaked: Schema.Boolean,
         failures: Schema.Array(Schema.String),
       }),
       WINDOW_RESULT: Schema.Struct({
@@ -251,7 +253,9 @@ export const streamModeSetup = setupEffect({
         },
 
         TOGGLE_STREAM_MODE: ({ context, actions, self }, enq) => {
-          const change = applyMode(context, context.active ? "off" : "manual")
+          const obsLive = context.obsConnected && (context.streaming || context.recording)
+          const nextMode = context.active ? (!obsLive && context.autoActivate ? "auto" : "off") : "manual"
+          const change = applyMode(context, nextMode)
           if (change.changed) enq(change.active ? actions.enterStreamMode : actions.exitStreamMode, { self })
           if (change.restore !== null) {
             enq(actions.restorePanic, {
@@ -332,7 +336,6 @@ export const streamModeSetup = setupEffect({
             cloakedRuleCount: event.cloakedRuleCount,
             cloakedWindowCount: event.cloakedWindowCount,
             focusedWindowCloaked: event.focusedWindowCloaked,
-            barCloaked: event.barCloaked,
             lastOp: nextOp(context, event.failures.length === 0, failureMessage(event.failures)),
           },
         }),

@@ -277,7 +277,9 @@ Panel {
     var action = String(msg.action || "")
     var ok = Boolean(msg.ok)
     var rawMsg = Store.sanitizePlainText(msg.message || "", 140)
-    var wantNotify = Boolean(msg.notify) && !root.opened
+    // Suppress desktop notification toasts while Stream Mode is active so hotkey
+    // confirmations never pop up over a live broadcast.
+    var wantNotify = Boolean(msg.notify) && !root.opened && !root.streamModeActive
 
     if (!ok) {
       var errText = rawMsg || strings.t("error.offline")
@@ -304,10 +306,12 @@ Panel {
     } else if (action === "toggle_stream") {
       text = (msg.data && msg.data.streaming) ? strings.t("notify.streamStarted") : strings.t("notify.streamStopped")
     } else if (action === "toggle_stream_mode" || action === "set_stream_mode") {
-      if (msg.data && msg.data.streamModeActive !== undefined) {
-        text = msg.data.streamModeActive ? strings.t("notify.streamModeOn") : strings.t("notify.streamModeOff")
+      if (msg.data && msg.data.streamModeActive) {
+        text = strings.t("notify.streamModeOn")
       } else if (msg.data && msg.data.streamModeMode === "auto") {
         text = strings.t("notify.streamModeAuto")
+      } else if (msg.data && msg.data.streamModeActive === false) {
+        text = strings.t("notify.streamModeOff")
       } else {
         text = rawMsg || (root.streamModeActive ? strings.t("notify.streamModeOn") : strings.t("notify.streamModeOff"))
       }

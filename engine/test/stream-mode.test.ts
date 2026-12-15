@@ -71,7 +71,9 @@ describe("automatic Stream Mode", () => {
       expect(on.dndActive).toBe(true)
       expect(on.stayAwakeActive).toBe(true)
       expect(env.desktop.state.dnd).toBe(true)
+      expect(env.desktop.state.dismissedNotifications).toBeGreaterThan(0)
       expect(env.desktop.state.stayAwake).toBe(true)
+      expect(env.desktop.state.barHidden).toBe(true)
       expect(env.desktop.state.sinkInputs.find((input) => input.app === "Slack")?.mute).toBe(true)
       expect(env.desktop.state.sinkInputs.find((input) => input.app === "Firefox")?.mute).toBe(false)
       // Every hide rule has a name the engine can find again later.
@@ -97,6 +99,7 @@ describe("automatic Stream Mode", () => {
       expect(off.stayAwakeActive).toBe(false)
       expect(env.desktop.state.dnd).toBe(false)
       expect(env.desktop.state.stayAwake).toBe(false)
+      expect(env.desktop.state.barHidden).toBe(false)
       expect(env.desktop.state.sinkInputs.find((input) => input.app === "Slack")?.mute).toBe(false)
       expect(env.desktop.rules.size).toBe(0)
       expect(yield* snapshot(env)).toBeUndefined()
@@ -142,14 +145,18 @@ describe("automatic Stream Mode", () => {
 
   live("keeps Do Not Disturb on when the user had it on before", () =>
     Effect.gen(function* () {
-      const env = yield* makeEnv({ desktop: { dnd: true, stayAwake: true } })
+      const env = yield* makeEnv({ desktop: { dnd: true, stayAwake: true, barHidden: false } })
       const engine = yield* startConnected(env)
       env.obs.setStreaming(true)
       yield* waitActive(engine, true)
+      expect(env.desktop.state.barHidden).toBe(true)
       env.obs.setStreaming(false)
       yield* waitActive(engine, false)
       expect(env.desktop.state.dnd).toBe(true)
       expect(env.desktop.state.stayAwake).toBe(true)
+      // barHidden was the only hygiene entry in the snapshot and must still restore cleanly.
+      expect(env.desktop.state.barHidden).toBe(false)
+      expect(yield* snapshot(env)).toBeUndefined()
     }),
   )
 
@@ -207,13 +214,25 @@ describe("manual Stream Mode", () => {
     }),
   )
 
-  live("toggle_stream_mode goes manual when off and off when on", () =>
+  live("toggle_stream_mode goes manual when idle and returns to auto when autoActivate is enabled", () =>
     Effect.gen(function* () {
       const env = yield* makeEnv({ desktop: DESKTOP })
       const engine = yield* startConnected(env)
       const on = yield* engine.call({ cmd: "toggle_stream_mode" })
       expect(on).toMatchObject({ ok: true, message: "on" })
       expect(on.data).toMatchObject({ streamModeActive: true, streamModeMode: "manual" })
+      yield* waitActive(engine, true)
+      const off = yield* engine.call({ cmd: "toggle_stream_mode" })
+      expect(off).toMatchObject({ ok: true, message: "off" })
+      expect(off.data).toMatchObject({ streamModeActive: false, streamModeMode: "auto" })
+      yield* waitActive(engine, false)
+    }),
+  )
+
+  live("toggle_stream_mode disarms to off when toggled off during a live stream", () =>
+    Effect.gen(function* () {
+      const env = yield* makeEnv({ desktop: DESKTOP, obs: { streaming: true } })
+      const engine = yield* startConnected(env)
       yield* waitActive(engine, true)
       const off = yield* engine.call({ cmd: "toggle_stream_mode" })
       expect(off).toMatchObject({ ok: true, message: "off" })
@@ -497,7 +516,7 @@ describe("cloak rules", () => {
       const patterns = [...env.desktop.rules.values()].map((rule) => rule.pattern)
       expect(patterns).toContain("^my\\-widget$")
       expect(patterns).toContain("(?i)^(?:MyApp)$")
-      expect(patterns).toContain("(?i)Payroll")
+      expect(patterns).toContain("(?i).*(?:Payroll).*")
     }),
   )
 
@@ -508,14 +527,21 @@ describe("cloak rules", () => {
       yield* engine.call({ cmd: "set_stream_mode", mode: "manual" })
       const state = yield* waitActive(engine, true)
       expect(state.barCloaked).toBe(false)
+      expect(env.desktop.state.barHidden).toBe(false)
       expect([...env.desktop.rules.values()].some((rule) => rule.pattern.includes("omarchy-bar"))).toBe(false)
     }),
   )
 
-  live("honors dnd, stayAwake and disableNightlight opt-outs in the privacy config", () =>
+  live("honors dnd, stayAwake, cloakBar and disableNightlight opt-outs in the privacy config", () =>
     Effect.gen(function* () {
       const env = yield* makeEnv({
-        privacy: { dnd: false, stayAwake: false, disableNightlight: false, muteChatAudio: false },
+        privacy: {
+          dnd: false,
+          stayAwake: false,
+          cloakBar: false,
+          disableNightlight: false,
+          muteChatAudio: false,
+        },
         desktop: {
           dnd: false,
           stayAwake: false,
@@ -528,6 +554,7 @@ describe("cloak rules", () => {
       yield* waitActive(engine, true)
       expect(env.desktop.state.dnd).toBe(false)
       expect(env.desktop.state.stayAwake).toBe(false)
+      expect(env.desktop.state.barHidden).toBe(false)
       expect(env.desktop.state.nightlight).toBe(3800)
       expect(env.desktop.state.sinkInputs.find((input) => input.app === "Slack")?.mute).toBe(false)
     }),
@@ -556,6 +583,7 @@ describe("shutdown and crash recovery", () => {
       yield* engine.stop
       expect(env.desktop.state.dnd).toBe(false)
       expect(env.desktop.state.stayAwake).toBe(false)
+      expect(env.desktop.state.barHidden).toBe(false)
       expect(env.desktop.state.sinkInputs.every((input) => !input.mute)).toBe(true)
       expect(env.desktop.rules.size).toBe(0)
       expect(yield* snapshot(env)).toBeUndefined()
@@ -583,6 +611,7 @@ describe("shutdown and crash recovery", () => {
       yield* engine.until("recovered", () => env.desktop.rules.size === 0)
       expect(env.desktop.state.dnd).toBe(false)
       expect(env.desktop.state.stayAwake).toBe(false)
+      expect(env.desktop.state.barHidden).toBe(false)
       expect(env.desktop.state.sinkInputs[0]?.mute).toBe(false)
       expect(yield* snapshot(env)).toBeUndefined()
       expect(engine.state().streamModeActive).toBe(false)
@@ -667,12 +696,14 @@ describe("desktop faults", () => {
         const state = engine.state()
         return state.streamModeActive && state.dndActive && state.cloakedRuleCount === 0 ? state : undefined
       })
-      expect(engine.state().barCloaked).toBe(false)
+      expect(engine.state().barCloaked).toBe(true)
+      expect(env.desktop.state.barHidden).toBe(true)
       // The names were written before the failed call, so a later run can still remove them.
       expect((yield* snapshot(env)).cloakRules.length).toBeGreaterThan(0)
       env.desktop.fail = () => undefined
       yield* engine.call({ cmd: "set_stream_mode", mode: "off" })
       yield* engine.until("snapshot gone", () => env.desktop.state.dnd === false)
+      expect(env.desktop.state.barHidden).toBe(false)
       expect(yield* snapshot(env)).toBeUndefined()
     }),
   )
