@@ -1,7 +1,7 @@
 .pragma library
 
-// Shared OBS state & single-leader bridge coordinator across all mounted
-// bar instances (multi-monitor safe: only one obs-bridge.py process runs).
+// Shared OBS & Stream Mode state + single-leader bridge coordinator across all
+// mounted bar instances (multi-monitor safe: only one bridge process runs).
 
 var listeners = []
 var leader = null
@@ -30,7 +30,19 @@ var state = {
   lowerThirdHold: 8,
   chapterCount: 0,
   lastChapter: "",
-  error: ""
+  error: "",
+  // Stream Mode / Privacy fields (optional & default-safe for older bridges)
+  streamModeActive: false,
+  streamModeMode: "auto",
+  streamModeAutoActivate: true,
+  panicActive: false,
+  panicScene: "Be Right Back",
+  cloakedRuleCount: 0,
+  cloakedWindowCount: 0,
+  focusedWindowCloaked: false,
+  dndActive: false,
+  stayAwakeActive: false,
+  barCloaked: false
 }
 
 // Neutralize markup characters before passing untrusted dynamic text into
@@ -42,6 +54,12 @@ function sanitizePlainText(value, limit) {
   s = s.replace(/[<>]/g, "")
   s = s.replace(/\s+/g, " ").trim()
   return s.slice(0, maxLen)
+}
+
+function sanitizeStreamMode(value) {
+  var s = String(value === undefined || value === null ? "" : value).toLowerCase().trim()
+  if (s === "off" || s === "auto" || s === "manual") return s
+  return "auto"
 }
 
 function isLeader(panel) {
@@ -123,6 +141,19 @@ function handleLine(raw) {
     state.chapterCount = Number(st.chapterCount) || 0
     state.lastChapter = sanitizePlainText(st.lastChapter || "", 100)
     state.error = sanitizePlainText(st.error || "", 120)
+
+    // Optional Stream Mode / Privacy fields
+    state.streamModeActive = Boolean(st.streamModeActive)
+    state.streamModeMode = sanitizeStreamMode(st.streamModeMode)
+    state.streamModeAutoActivate = st.streamModeAutoActivate === undefined ? true : Boolean(st.streamModeAutoActivate)
+    state.panicActive = Boolean(st.panicActive)
+    state.panicScene = sanitizePlainText(st.panicScene || "Be Right Back", 120) || "Be Right Back"
+    state.cloakedRuleCount = Math.max(0, Math.floor(Number(st.cloakedRuleCount) || 0))
+    state.cloakedWindowCount = Math.max(0, Math.floor(Number(st.cloakedWindowCount) || 0))
+    state.focusedWindowCloaked = Boolean(st.focusedWindowCloaked)
+    state.dndActive = Boolean(st.dndActive)
+    state.stayAwakeActive = Boolean(st.stayAwakeActive)
+    state.barCloaked = Boolean(st.barCloaked)
     broadcast()
   } else if (msg.type === "action") {
     broadcastAction(msg)
