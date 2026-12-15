@@ -1,6 +1,6 @@
 # OBS Stream Controls
 
-An [Omarchy](https://omarchy.org) bar widget and keyboard-driven control panel for OBS Studio over direct OBS WebSocket v5 (`ws://127.0.0.1:4455`), with zero external Python dependencies.
+An [Omarchy](https://omarchy.org) bar widget and keyboard-driven control panel for OBS Studio over direct OBS WebSocket v5 (`ws://127.0.0.1:4455`), with no Python packages to install.
 
 ![OBS Stream Controls preview](preview.png)
 
@@ -20,7 +20,8 @@ Plugin ID: `io.github.justcarlson.obs-stream`
 
 - **OBS Studio 28+** with its built-in WebSocket server enabled:
   OBS Studio → **Tools → WebSocket Server Settings → Enable WebSocket server**.
-- **Python 3** (standard library only — no `pip` packages required; Python is already present with Omarchy/OBS).
+- **[Bun](https://bun.sh) 1.4+** runs the Stream Mode engine (`bin/obs-stream-bridge`). A compiled `bin/obs-stream-engine` (built with `just build`) needs no Bun at run time.
+- **Python 3** (standard library only) still runs the original `bin/obs-bridge.py`, which stays in the repo unchanged.
 
 The plugin reads the local WebSocket port and password from OBS Studio's own config (`~/.config/obs-studio/plugin_config/obs-websocket/config.json`, or the Flatpak equivalent) in memory and never prints or logs credentials.
 
@@ -76,6 +77,71 @@ o.bind("SUPER + ALT + P", "OBS Previous scene", "omarchy-shell io.github.justcar
 All actions are exposed via `omarchy-shell io.github.justcarlson.obs-stream <method>`:
 
 `toggle`, `open`, `close`, `toggleMic`, `muteMic`, `unmuteMic`, `toggleDesktopAudio`, `switchScene <name>`, `nextScene`, `prevScene`, `toggleRecord`, `toggleRecordPause`, `toggleStream`, `addChapter [name]`, `triggerLowerThird`, `hideLowerThird`, `refresh`.
+
+## Stream Mode
+
+Stream Mode keeps private things off your stream. The engine (`bin/obs-stream-bridge --watch`) speaks the same NDJSON protocol as the Python bridge, plus the Stream Mode fields and commands below.
+
+**Modes** (`streamModeMode`):
+
+- `auto` (default): Stream Mode turns on when OBS starts streaming or recording and off when both stop.
+- `manual`: stays on until you turn it off. Stopping OBS never turns it off.
+- `off`: never turns on by itself. A privacy config with `"autoActivate": false` starts in this mode.
+
+**While Stream Mode is on**, the engine:
+
+- hides the Omarchy bar, notification and menu overlays, password managers, chat apps and mail or secret-looking window titles from screen capture, using live Hyprland rules (`hyprctl eval`, never `hyprctl reload`);
+- turns on Do Not Disturb and stay-awake, and mutes chat apps in PipeWire (muted by you before: left alone);
+- resets night light so colors match on stream.
+
+Everything it changed goes back when Stream Mode ends. Before it changes anything it saves a private recovery file (`~/.local/state/omarchy/obs-stream-mode.json`, mode `0600`). If the engine crashes, the next start undoes what was left. A summary for other tools is kept in `~/.local/state/omarchy/stream-mode.json` (`active`, `mode`, `panicActive`, `cloakedRuleCount`, `cloakedWindowCount`, `updatedAt`).
+
+**Panic** switches OBS to your panic scene (default `Be Right Back`) and mutes the OBS mic. It never touches PipeWire. Toggling it again, stopping the stream, turning Stream Mode off or losing OBS puts the old scene and mic state back.
+
+### Privacy config (optional)
+
+Create `~/.config/omarchy/obs-stream-privacy.json`. Every key is optional. A missing or invalid file gives the safe defaults.
+
+```json
+{
+  "autoActivate": true,
+  "cloakBar": true,
+  "extraLayers": ["my-overlay"],
+  "extraWindowClasses": ["MyChatApp"],
+  "extraWindowTitles": ["Payroll"],
+  "disableDefaultLayers": false,
+  "disableDefaultWindows": false,
+  "muteChatAudio": true,
+  "panicScene": "Be Right Back"
+}
+```
+
+`extraLayers` are layer-shell namespaces, matched exactly. `extraWindowClasses` and `extraWindowTitles` are case-insensitive regular expressions (classes match the whole class, titles match anywhere). The engine escapes every value before it reaches Hyprland, so a pattern can never run as code.
+
+### Engine commands
+
+Send one JSON object per line on the engine's standard input. Each gets `{"type":"action","action":...,"ok":...,"message":...,"notify":...}` back.
+
+| Command | Effect |
+| --- | --- |
+| `{"cmd":"toggle_stream_mode"}` | Off to `manual`, on to `off`. |
+| `{"cmd":"set_stream_mode","mode":"auto"}` | `off`, `auto` or `manual`. |
+| `{"cmd":"toggle_panic"}` | Engage or clear panic. Needs OBS running. |
+| `{"cmd":"toggle_window_cloak"}` | Hide or show the focused window from capture. |
+| `{"cmd":"hypr_reloaded"}` | Re-apply the rules after a Hyprland config reload. No reply. |
+
+Add `"notify": true` to any command to ask the panel for a desktop notification. State messages carry `streamModeActive`, `streamModeMode`, `streamModeAutoActivate`, `panicActive`, `panicScene`, `cloakedRuleCount`, `cloakedWindowCount`, `focusedWindowCloaked`, `dndActive`, `stayAwakeActive` and `barCloaked` next to the existing OBS fields. `obs-stream-bridge --status` prints one state as JSON and exits.
+
+The panel buttons, hotkeys and `omarchy-shell` IPC methods for Stream Mode ship with the panel update. This engine does not change the panel or your Hyprland bindings.
+
+## Development
+
+```bash
+just setup   # bun install --frozen-lockfile, patch tsc with the Effect language service
+just check   # typecheck, lint, format, tests, Python bridge tests, build
+```
+
+Tests run through `@effect/vitest` on Bun against a real local WebSocket OBS server and a fake desktop. Do not run them with `bun test`.
 
 ## Removal
 

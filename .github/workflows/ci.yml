@@ -1,0 +1,36 @@
+name: ci
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  # One job named for the required check: one VM boot, one checkout.
+  ci-ok:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: PR body has a summary and the Created with line
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.type != 'Bot'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          body=$(printf '%s' "$PR_BODY" | tr -d '\r' | sed '/^[[:space:]]*$/d')
+          first=$(printf '%s\n' "$body" | head -n 1)
+          last=$(printf '%s\n' "$body" | tail -n 1)
+          [ "$first" = "## Summary" ] || { echo "::error::Start the PR body at ## Summary."; exit 1; }
+          case "$last" in "Created with "*) ;; *) echo "::error::End the PR body with the Created with line."; exit 1 ;; esac
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install just
+        run: sudo apt-get install -y --no-install-recommends just
+      - name: Install and patch tsc
+        run: just setup
+      - name: Typecheck, lint, format, test, build
+        run: just check

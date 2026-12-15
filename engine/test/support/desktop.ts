@@ -1,0 +1,265 @@
+/**
+ * A stateful stand-in for the desktop commands the engine runs: `hyprctl`,
+ * `omarchy-shell`, `omarchy-toggle-idle`, `omarchy-toggle-nightlight` and
+ * `pactl`. It keeps real state, so tests assert on what the desktop looks like
+ * after a run and not on which calls were made.
+ *
+ * The Lua reader is strict on purpose: a rule chunk that does not have the exact
+ * expected shape is an error, the way a Lua syntax error is in Hyprland.
+ */
+import { Effect, Layer } from "effect"
+import { Shell, ShellError } from "../../src/shell.ts"
+
+// --- Lua ----------------------------------------------------------------------
+
+export interface LuaChunk {
+  /** The code with every string literal replaced by `S`. */
+  readonly skeleton: string
+  /** The decoded value of every string literal, in order. */
+  readonly strings: ReadonlyArray<string>
+}
+
+/** Read the string literals of a Lua chunk. Throws on anything a real Lua parser would reject. */
+export const readLua = (chunk: string): LuaChunk => {
+  let skeleton = ""
+  const strings: Array<string> = []
+  let index = 0
+  while (index < chunk.length) {
+    const char = chunk[index] ?? ""
+    if (char !== '"') {
+      skeleton += char
+      index++
+      continue
+    }
+    index++
+    let value = ""
+    for (;;) {
+      const next = chunk[index]
+      if (next === undefined) throw new Error("unfinished string")
+      if (next === "\n" || next === "\r") throw new Error("newline in string")
+      index++
+      if (next === '"') break
+      if (next !== "\\") {
+        value += next
+        continue
+      }
+      const escaped = chunk[index]
+      if (escaped === undefined) throw new Error("unfinished escape")
+      if (escaped === "\\" || escaped === '"') {
+        value += escaped
+        index++
+      } else if (/[0-9]/.test(escaped)) {
+        let digits = ""
+        while (digits.length < 3 && /[0-9]/.test(chunk[index] ?? "")) digits += chunk[index++]
+        const code = Number(digits)
+        if (code > 255) throw new Error("decimal escape too large")
+        value += String.fromCharCode(code)
+      } else {
+        throw new Error(`invalid escape \\${escaped}`)
+      }
+    }
+    strings.push(value)
+    skeleton += "S"
+  }
+  return { skeleton, strings }
+}
+
+const LAYER_ON =
+  "hl.layer_rule({ name = S, match = { namespace = S }, no_screen_share = true, enabled = true })"
+const WINDOW_ON =
+  /^hl\.window_rule\(\{ name = S, match = \{ (class|title|tag) = S \}, no_screen_share = true, enabled = true \}\)$/
+const OFF = /^hl\.(layer_rule|window_rule)\(\{ name = S, enabled = false \}\)$/
+
+export interface ActiveRule {
+  readonly kind: "layer" | "class" | "title" | "tag"
+  readonly pattern: string
+}
+
+// --- Desktop ------------------------------------------------------------------
+
+export interface DesktopClient {
+  address: string
+  class: string
+  title: string
+  tags: Array<string>
+}
+
+export interface DesktopSinkInput {
+  index: number
+  mute: boolean
+  app: string
+}
+
+export interface DesktopOptions {
+  readonly dnd?: boolean
+  readonly stayAwake?: boolean
+  readonly nightlight?: { readonly enabled: boolean; readonly temperature: number | null }
+  readonly sinkInputs?: ReadonlyArray<DesktopSinkInput>
+  readonly clients?: ReadonlyArray<DesktopClient>
+  readonly focused?: string
+  /** Say how a call fails. `exit` returns exit code 1, `missing` is a binary that is not installed. */
+  readonly fail?: (command: string, args: ReadonlyArray<string>) => "exit" | "missing" | undefined
+}
+
+export interface Desktop {
+  readonly state: {
+    dnd: boolean
+    stayAwake: boolean
+    /** `identity` while night light is off, else the temperature. */
+    nightlight: number | "identity" | null
+    sinkInputs: Array<DesktopSinkInput>
+    clients: Array<DesktopClient>
+    focused: string | undefined
+  }
+  /** Every call, as `command arg arg`. */
+  readonly calls: Array<string>
+  /** Every `hyprctl eval` chunk, in order. */
+  readonly evals: Array<string>
+  /** Rules that are on right now, by name. */
+  readonly rules: Map<string, ActiveRule>
+  /** Change how calls fail while a test runs. */
+  fail: NonNullable<DesktopOptions["fail"]>
+  readonly layer: Layer.Layer<Shell>
+}
+
+export const makeDesktop = (options: DesktopOptions = {}): Desktop => {
+  const state: Desktop["state"] = {
+    dnd: options.dnd ?? false,
+    stayAwake: options.stayAwake ?? false,
+    nightlight:
+      options.nightlight === undefined || !options.nightlight.enabled ? null : options.nightlight.temperature,
+    sinkInputs: (options.sinkInputs ?? []).map((input) => ({ ...input })),
+    clients: (options.clients ?? []).map((client) => ({ ...client, tags: [...client.tags] })),
+    focused: options.focused,
+  }
+  const nightlightAtStart = options.nightlight ?? { enabled: false, temperature: null }
+  const calls: Array<string> = []
+  const evals: Array<string> = []
+  const rules = new Map<string, ActiveRule>()
+  const desktop: Desktop = {
+    state,
+    calls,
+    evals,
+    rules,
+    fail: options.fail ?? (() => undefined),
+    get layer() {
+      return Layer.succeed(Shell, Shell.of({ run }))
+    },
+  }
+
+  const ok = (stdout = "") => ({ exitCode: 0, stdout })
+  const json = (value: unknown) => ok(JSON.stringify(value))
+
+  const applyEval = (chunk: string) => {
+    const lines = chunk.split("\n")
+    const changes: Array<() => void> = []
+    for (const line of lines) {
+      let lua: LuaChunk
+      try {
+        lua = readLua(line)
+      } catch (error) {
+        return `error: ${String(error)}`
+      }
+      const name = lua.strings[0] ?? ""
+      if (lua.skeleton === LAYER_ON) {
+        changes.push(() => rules.set(name, { kind: "layer", pattern: lua.strings[1] ?? "" }))
+        continue
+      }
+      const window = WINDOW_ON.exec(lua.skeleton)
+      if (window !== null) {
+        const kind = window[1] as "class" | "title" | "tag"
+        changes.push(() => rules.set(name, { kind, pattern: lua.strings[1] ?? "" }))
+        continue
+      }
+      if (OFF.test(lua.skeleton)) {
+        changes.push(() => rules.delete(name))
+        continue
+      }
+      return `error: unexpected code: ${lua.skeleton}`
+    }
+    for (const change of changes) change()
+    return ""
+  }
+
+  const run = (command: string, args: ReadonlyArray<string>) =>
+    Effect.suspend(() => {
+      calls.push(
+        [command, ...args.map((arg) => (command === "hyprctl" && args[0] === "eval" ? "<lua>" : arg))].join(
+          " ",
+        ),
+      )
+      if (command === "hyprctl" && args[0] === "eval") evals.push(args[1] ?? "")
+      const failure = desktop.fail(command, args)
+      if (failure === "missing") return Effect.fail(new ShellError({ command, message: "not found" }))
+      if (failure === "exit") return Effect.succeed({ exitCode: 1, stdout: "" })
+
+      const key = [command, ...args].join(" ")
+      switch (command) {
+        case "omarchy-shell":
+          if (key === "omarchy-shell notifications isDnd") return Effect.succeed(ok(state.dnd ? "on" : "off"))
+          if (key === "omarchy-shell notifications setDnd on") state.dnd = true
+          else if (key === "omarchy-shell notifications setDnd off") state.dnd = false
+          else return Effect.succeed({ exitCode: 2, stdout: "" })
+          return Effect.succeed(ok())
+        case "omarchy-toggle-idle":
+          if (key === "omarchy-toggle-idle --status")
+            return Effect.succeed(json({ enabled: state.stayAwake }))
+          if (key === "omarchy-toggle-idle stay-awake") state.stayAwake = true
+          else if (key === "omarchy-toggle-idle allow-idle") state.stayAwake = false
+          else return Effect.succeed({ exitCode: 2, stdout: "" })
+          return Effect.succeed(ok())
+        case "omarchy-toggle-nightlight":
+          return Effect.succeed(
+            json({ enabled: nightlightAtStart.enabled, temperature: nightlightAtStart.temperature }),
+          )
+        case "pactl":
+          if (key === "pactl -f json list sink-inputs") {
+            return Effect.succeed(
+              json(
+                state.sinkInputs.map((input) => ({
+                  index: input.index,
+                  mute: input.mute,
+                  properties: { "application.name": input.app },
+                })),
+              ),
+            )
+          }
+          if (args[0] === "set-sink-input-mute") {
+            const input = state.sinkInputs.find((entry) => String(entry.index) === args[1])
+            if (input === undefined) return Effect.succeed({ exitCode: 1, stdout: "" })
+            input.mute = args[2] === "1"
+            return Effect.succeed(ok())
+          }
+          return Effect.succeed({ exitCode: 2, stdout: "" })
+        case "hyprctl": {
+          if (args[0] === "eval") return Effect.succeed(ok(applyEval(args[1] ?? "")))
+          if (args[0] === "hyprsunset") {
+            if (args[1] === "identity") state.nightlight = "identity"
+            else if (args[1] === "temperature") state.nightlight = Number(args[2])
+            return Effect.succeed(ok("ok"))
+          }
+          if (args[0] === "clients") return Effect.succeed(json(state.clients))
+          if (args[0] === "activewindow") {
+            const focused = state.clients.find((client) => client.address === state.focused)
+            return Effect.succeed(json(focused ?? {}))
+          }
+          if (args[0] === "dispatch" && args[1] === "tagwindow") {
+            const tag = args[2] ?? ""
+            const address = (args[3] ?? "").replace(/^address:/, "")
+            const client = state.clients.find((entry) => entry.address === address)
+            if (client === undefined) return Effect.succeed(ok("No such window found"))
+            const name = tag.slice(1)
+            client.tags = tag.startsWith("+")
+              ? [...new Set([...client.tags, name])]
+              : client.tags.filter((entry) => entry !== name)
+            return Effect.succeed(ok("ok"))
+          }
+          return Effect.succeed({ exitCode: 2, stdout: "" })
+        }
+        default:
+          return Effect.fail(new ShellError({ command, message: "not found" }))
+      }
+    })
+
+  return desktop
+}
