@@ -160,7 +160,12 @@ describe("hostile privacy config through the engine", () => {
       const reply = yield* engine.call({ cmd: "set_stream_mode", mode: "manual" })
       expect(reply.ok).toBe(true)
       const expected = buildPlan(privacy)
-      yield* engine.until("all rules loaded", () => env.desktop.rules.size === ruleCount(expected))
+      yield* engine.until(
+        "all rules loaded",
+        () =>
+          env.desktop.rules.size === ruleCount(expected) &&
+          engine.state().cloakedRuleCount === ruleCount(expected),
+      )
       // The fake desktop refuses any chunk the strict reader cannot parse, so reaching here means every line was valid.
       expect(env.desktop.evals.length).toBeGreaterThan(0)
       for (const chunk of env.desktop.evals) {
