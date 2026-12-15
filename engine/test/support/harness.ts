@@ -123,14 +123,18 @@ export const eventually = <A>(
 
 export const startEngine = (
   env: TestEnv,
-  options: { readonly panicScene?: string } = {},
+  options: { readonly panicScene?: string; readonly desktopInput?: string } = {},
 ): Effect.Effect<Engine, never, FileSystem.FileSystem | Scope.Scope> =>
   Effect.gen(function* () {
     const messages: Array<OutboundMessage> = []
     const lines = yield* Queue.unbounded<string, Cause.Done>()
     const platform = Layer.mergeAll(env.desktop.layer, Paths.layerFor(env.paths))
     const layer = Layer.mergeAll(
-      engineLayer({ lowerThirdSource: "Lower Third" }).pipe(Layer.provide(platform)),
+      engineLayer({
+        lowerThirdSource: "Lower Third",
+        desktopInput: options.desktopInput,
+        retryDelay: "80 millis",
+      }).pipe(Layer.provide(platform)),
       Emitter.layerCollect(messages),
       Paths.layerFor(env.paths),
     )
@@ -182,7 +186,10 @@ export const startEngine = (
   })
 
 /** Start the engine and wait for the first state message that shows OBS connected. */
-export const startConnected = (env: TestEnv, options: { readonly panicScene?: string } = {}) =>
+export const startConnected = (
+  env: TestEnv,
+  options: { readonly panicScene?: string; readonly desktopInput?: string } = {},
+) =>
   Effect.gen(function* () {
     const engine = yield* startEngine(env, options)
     yield* engine.until("OBS connected", () => {

@@ -14,11 +14,12 @@ export interface ShellResult {
   readonly stdout: string
 }
 
-/** Runs one external command and collects its output. A missing binary is a `ShellError`. */
+/** Runs external commands and streams line-oriented output. A missing binary is a `ShellError`. */
 export class Shell extends Context.Service<
   Shell,
   {
     readonly run: (command: string, args: ReadonlyArray<string>) => Effect.Effect<ShellResult, ShellError>
+    readonly spawnLines: (command: string, args: ReadonlyArray<string>) => Stream.Stream<string, ShellError>
   }
 >()("omarchy-obs-stream/Shell") {
   static readonly layer = Layer.effect(
@@ -43,7 +44,28 @@ export class Shell extends Context.Service<
           Effect.mapError((cause) => new ShellError({ command, message: String(cause) })),
         )
 
-      return Shell.of({ run })
+      const spawnLines = (command: string, args: ReadonlyArray<string>): Stream.Stream<string, ShellError> =>
+        Stream.unwrap(
+          spawner.spawn(ChildProcess.make(command, [...args], { stdin: "ignore", stderr: "ignore" })).pipe(
+            Effect.mapError((cause) => new ShellError({ command, message: String(cause) })),
+            Effect.map((handle) => {
+              const exitTail = Stream.fromEffect(
+                handle.exitCode.pipe(
+                  Effect.mapError((cause) => new ShellError({ command, message: String(cause) })),
+                  Effect.asVoid,
+                ),
+              ).pipe(Stream.drain)
+              return handle.stdout.pipe(
+                Stream.decodeText(),
+                Stream.splitLines,
+                Stream.mapError((cause) => new ShellError({ command, message: String(cause) })),
+                Stream.concat(exitTail),
+              )
+            }),
+          ),
+        )
+
+      return Shell.of({ run, spawnLines })
     }),
   )
 }

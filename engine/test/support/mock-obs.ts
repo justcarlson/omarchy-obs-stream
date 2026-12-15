@@ -21,11 +21,16 @@ export interface RecordedRequest {
 export interface MockObsOptions {
   readonly password?: string
   readonly micName?: string
+  readonly desktopName?: string
+  readonly desktopMuted?: boolean
+  readonly desktopVolumeMul?: number
   readonly streaming?: boolean
   readonly recording?: boolean
   readonly scene?: string
   /** Request types that answer with a failure status. */
   readonly failing?: ReadonlyArray<string>
+  /** Request types that mutate OBS state then drop the client socket before replying. */
+  readonly dropAfterRequest?: ReadonlyArray<string>
 }
 
 type Socket = Bun.ServerWebSocket<undefined>
@@ -40,6 +45,7 @@ export interface MockObs {
     scene: string
     micMuted: boolean
     desktopMuted: boolean
+    desktopVolumeMul: number
     streaming: boolean
     recording: boolean
     recordPaused: boolean
@@ -50,6 +56,8 @@ export interface MockObs {
   readonly requestsOf: (type: string) => ReadonlyArray<Record<string, unknown>>
   /** Push an OBS event to every identified client. */
   readonly pushEvent: (eventType: string, eventData: Record<string, unknown>) => void
+  /** Simulate the user changing the OBS desktop volume slider. */
+  readonly setDesktopVolume: (volumeMul: number) => void
   /** Change the stream state the way OBS does: set it and tell the clients. */
   readonly setStreaming: (active: boolean) => void
   readonly setRecording: (active: boolean) => void
@@ -61,14 +69,17 @@ export interface MockObs {
 export const startMockObs = (options: MockObsOptions = {}): MockObs => {
   const password = options.password ?? SECRET_PASSWORD
   const micName = options.micName ?? "Mic/Aux"
+  const desktopName = options.desktopName ?? "Desktop Audio"
   const failing = new Set(options.failing ?? [])
+  const dropAfter = new Set(options.dropAfterRequest ?? [])
   const clients = new Set<Socket>()
   const requests: Array<RecordedRequest> = []
   const frames: Array<string> = []
   const state = {
     scene: options.scene ?? "Main",
     micMuted: false,
-    desktopMuted: false,
+    desktopMuted: options.desktopMuted ?? false,
+    desktopVolumeMul: Math.fround(options.desktopVolumeMul ?? 1.0),
     streaming: options.streaming ?? false,
     recording: options.recording ?? false,
     recordPaused: false,
@@ -95,7 +106,7 @@ export const startMockObs = (options: MockObsOptions = {}): MockObs => {
           response: {
             inputs: [
               { inputName: micName, unversionedInputKind: "pulse_input_capture" },
-              { inputName: "Desktop Audio", unversionedInputKind: "pulse_output_capture" },
+              { inputName: desktopName, unversionedInputKind: "pulse_output_capture" },
             ],
           },
         }
@@ -145,6 +156,34 @@ export const startMockObs = (options: MockObsOptions = {}): MockObs => {
         if (data["inputName"] === micName) state.micMuted = muted
         else state.desktopMuted = muted
         event("InputMuteStateChanged", { inputName: data["inputName"], inputMuted: muted })
+        return { ok: true, response: {} }
+      }
+      case "GetInputVolume": {
+        if (data["inputName"] !== desktopName && data["inputName"] !== micName) {
+          return { ok: false, response: {} }
+        }
+        const mul = state.desktopVolumeMul
+        return {
+          ok: true,
+          response: {
+            inputVolumeMul: mul,
+            inputVolumeDb: mul <= 0 ? -100 : 20 * Math.log10(mul),
+          },
+        }
+      }
+      case "SetInputVolume": {
+        if (data["inputName"] !== desktopName && data["inputName"] !== micName) {
+          return { ok: false, response: {} }
+        }
+        const raw = Number(data["inputVolumeMul"])
+        if (!Number.isFinite(raw) || raw < 0) return { ok: false, response: {} }
+        // OBS stores input volume as a 32-bit float; mirror that rounding in tests.
+        state.desktopVolumeMul = Math.fround(raw)
+        event("InputVolumeChanged", {
+          inputName: data["inputName"],
+          inputVolumeMul: state.desktopVolumeMul,
+          inputVolumeDb: state.desktopVolumeMul <= 0 ? -100 : 20 * Math.log10(state.desktopVolumeMul),
+        })
         return { ok: true, response: {} }
       }
       case "SetCurrentProgramScene":
@@ -236,6 +275,10 @@ export const startMockObs = (options: MockObsOptions = {}): MockObs => {
         const data = (message.d["requestData"] ?? {}) as Record<string, unknown>
         requests.push({ type, data })
         const { ok, response } = answer(type, data)
+        if (dropAfter.delete(type)) {
+          ws.close(1001, "dropped before reply")
+          return
+        }
         send(ws, {
           op: 7,
           d: {
@@ -256,6 +299,14 @@ export const startMockObs = (options: MockObsOptions = {}): MockObs => {
     state,
     requestsOf: (type) => requests.filter((request) => request.type === type).map((request) => request.data),
     pushEvent: event,
+    setDesktopVolume: (volumeMul) => {
+      state.desktopVolumeMul = Math.fround(volumeMul)
+      event("InputVolumeChanged", {
+        inputName: desktopName,
+        inputVolumeMul: state.desktopVolumeMul,
+        inputVolumeDb: state.desktopVolumeMul <= 0 ? -100 : 20 * Math.log10(state.desktopVolumeMul),
+      })
+    },
     setStreaming: (active) => {
       state.streaming = active
       event("StreamStateChanged", {

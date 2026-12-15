@@ -10,14 +10,18 @@ export class RecoveryError extends Schema.TaggedError<RecoveryError, { readonly 
 
 export const emptySnapshot = (createdAt: string): RecoverySnapshot => ({ version: 1, createdAt })
 
+/** True when the snapshot has any Stream Mode desktop entries left to undo. */
+export const hasStreamModeEntries = (snapshot: RecoverySnapshot): boolean =>
+  snapshot.dnd !== undefined ||
+  snapshot.stayAwake !== undefined ||
+  snapshot.barHidden !== undefined ||
+  snapshot.nightlight !== undefined ||
+  (snapshot.mutedSinkInputs ?? []).length > 0 ||
+  (snapshot.cloakRules ?? []).length > 0
+
 /** True when the snapshot has nothing left to restore. */
 export const isSettled = (snapshot: RecoverySnapshot): boolean =>
-  snapshot.dnd === undefined &&
-  snapshot.stayAwake === undefined &&
-  snapshot.barHidden === undefined &&
-  snapshot.nightlight === undefined &&
-  (snapshot.mutedSinkInputs ?? []).length === 0 &&
-  (snapshot.cloakRules ?? []).length === 0
+  !hasStreamModeEntries(snapshot) && snapshot.desktopDuck === undefined
 
 /**
  * Crash-recovery snapshot on disk (`obs-stream-mode.json`, mode 0600).

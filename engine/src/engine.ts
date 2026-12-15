@@ -18,11 +18,14 @@ import {
   Stream,
 } from "effect"
 import { DEFAULT_PANIC_SCENE, loadPrivacyConfig } from "./config.ts"
+import { duckSetup } from "./duck.ts"
 import { StreamModeEffects } from "./effects.ts"
 import { writeAtomic } from "./files.ts"
+import { Hex } from "./hex.ts"
 import { deriveActive, initialContext, streamModeSetup, type MachineContext } from "./machine.ts"
 import { Obs, type ActionResult } from "./obs.ts"
 import { Paths } from "./paths.ts"
+import { RecoveryStore } from "./recovery.ts"
 import {
   decodeInboundLine,
   encodeOutbound,
@@ -86,6 +89,8 @@ const resolveSettings = (options: EngineOptions) =>
     return {
       autoActivate: config.autoActivate ?? true,
       panicScene: requested !== "" ? requested : DEFAULT_PANIC_SCENE,
+      duckOnDictation: config.duckOnDictation ?? true,
+      duckVolume: config.duckVolume ?? null,
     }
   })
 
@@ -152,6 +157,8 @@ export const runWatch = (options: EngineOptions, lines: Stream.Stream<string>) =
       const fs = yield* FileSystem.FileSystem
       const paths = yield* Paths
       const obs = yield* Obs
+      const hex = yield* Hex
+      const store = yield* RecoveryStore
       const effects = yield* StreamModeEffects
       const emitter = yield* Emitter
       const settings = yield* resolveSettings(options)
@@ -159,7 +166,17 @@ export const runWatch = (options: EngineOptions, lines: Stream.Stream<string>) =
       // A crash can leave the cloak rules or Do Not Disturb on. Undo that before anything else.
       yield* effects.recover
 
+      const loadedSnapshot = yield* store.load
+      const recoveredDuck = Option.isSome(loadedSnapshot) ? (loadedSnapshot.value.desktopDuck ?? null) : null
+
       const actor = yield* createEffectActor(streamModeSetup, { input: settings })
+      const duckActor = yield* createEffectActor(duckSetup, {
+        input: {
+          enabled: settings.duckOnDictation,
+          configuredDuckVolume: settings.duckVolume,
+          recoveredDuck,
+        },
+      })
 
       // --- Output: state messages and the public status file -------------------
       const publishLock = Semaphore.makeUnsafe(1)
@@ -189,10 +206,6 @@ export const runWatch = (options: EngineOptions, lines: Stream.Stream<string>) =
             const context = actor.getSnapshot().context
             const state = composeState(obsState, context)
             const json = JSON.stringify(state)
-            if (force || json !== lastStateJson) {
-              lastStateJson = json
-              yield* emitter.emit({ type: "state", state })
-            }
             yield* writeStatus({
               active: context.active,
               mode: context.mode,
@@ -200,6 +213,10 @@ export const runWatch = (options: EngineOptions, lines: Stream.Stream<string>) =
               cloakedRuleCount: context.cloakedRuleCount,
               cloakedWindowCount: context.cloakedWindowCount,
             })
+            if (force || json !== lastStateJson) {
+              lastStateJson = json
+              yield* emitter.emit({ type: "state", state })
+            }
           }),
         )
 
@@ -211,12 +228,38 @@ export const runWatch = (options: EngineOptions, lines: Stream.Stream<string>) =
           recording: state.recording,
           currentScene: state.currentScene,
           micMuted: state.micMuted,
-        })
+        }).pipe(
+          Effect.andThen(
+            send(duckActor, {
+              type: "OBS_STATE_CHANGED",
+              connected: state.connected,
+              desktopAvailable: state.desktopAvailable,
+            }),
+          ),
+        )
 
       yield* obs.changes.pipe(
         Stream.runForEach((state) => sendObsState(state).pipe(Effect.andThen(publish(false)))),
         Effect.forkScoped,
       )
+      yield* obs.volumeChanges.pipe(
+        Stream.runForEach((change) =>
+          send(duckActor, {
+            type: "OBS_VOLUME_CHANGED",
+            inputName: change.inputName,
+            volumeMul: change.volumeMul,
+          }),
+        ),
+        Effect.forkScoped,
+      )
+      if (settings.duckOnDictation) {
+        yield* hex.dictationEvents.pipe(
+          Stream.runForEach((event) =>
+            send(duckActor, { type: event.kind === "dictating" ? "HEX_DICTATING" : "HEX_IDLE" }),
+          ),
+          Effect.forkScoped,
+        )
+      }
       yield* snapshots(actor).pipe(
         Stream.runForEach(() => publish(false)),
         Effect.forkScoped,
@@ -330,7 +373,14 @@ export const runWatch = (options: EngineOptions, lines: Stream.Stream<string>) =
       // --- Shutdown -------------------------------------------------------------
       const shutdown = Effect.gen(function* () {
         yield* send(actor, { type: "SHUTDOWN" })
-        yield* join(actor).pipe(Effect.timeout("20 seconds"), Effect.ignore)
+        yield* send(duckActor, { type: "SHUTDOWN" })
+        yield* Effect.all(
+          [
+            join(actor).pipe(Effect.timeout("20 seconds"), Effect.ignore),
+            join(duckActor).pipe(Effect.timeout("5 seconds"), Effect.ignore),
+          ],
+          { concurrency: 2 },
+        )
         yield* publishLock.withPermits(1)(
           Effect.gen(function* () {
             lastStatusJson = ""
