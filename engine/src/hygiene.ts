@@ -61,10 +61,17 @@ const appNameOf = (properties: Readonly<Record<string, unknown>> | undefined): s
  * chat audio) and put every setting back afterwards. Each change is recorded
  * in the recovery snapshot before it is made.
  */
+export interface HygieneOptions {
+  readonly dnd: boolean
+  readonly stayAwake: boolean
+  readonly disableNightlight: boolean
+  readonly muteChatAudio: boolean
+}
+
 export class Hygiene extends Context.Service<
   Hygiene,
   {
-    readonly enter: (options: { readonly muteChatAudio: boolean }) => Effect.Effect<HygieneReport>
+    readonly enter: (options: HygieneOptions) => Effect.Effect<HygieneReport>
     readonly exit: Effect.Effect<HygieneReport>
   }
 >()("omarchy-obs-stream/Hygiene") {
@@ -268,12 +275,12 @@ export class Hygiene extends Context.Service<
         })
 
       return Hygiene.of({
-        enter: ({ muteChatAudio }) =>
+        enter: ({ dnd, stayAwake, disableNightlight, muteChatAudio }) =>
           Effect.gen(function* () {
             const failures = [
-              ...(yield* enterDnd),
-              ...(yield* enterStayAwake),
-              ...(yield* enterNightlight),
+              ...(dnd ? yield* enterDnd : []),
+              ...(stayAwake ? yield* enterStayAwake : []),
+              ...(disableNightlight ? yield* enterNightlight : []),
               ...(muteChatAudio ? yield* enterChat : []),
             ]
             return yield* report(failures)

@@ -36,9 +36,14 @@ export class StreamModeEffects extends Context.Service<
     /** Turn the cloak rules on again after Hyprland reloaded its config. */
     readonly reapply: Effect.Effect<CloakReport>
     /** Tag or untag the focused window. `rulesActive` says whether Stream Mode rules are on. */
-    readonly toggleFocusedWindow: (
-      rulesActive: boolean,
-    ) => Effect.Effect<{ readonly cloaked: boolean; readonly cloakedWindowCount: number }, HyprlandError>
+    readonly toggleFocusedWindow: (rulesActive: boolean) => Effect.Effect<
+      {
+        readonly cloaked: boolean
+        readonly focusedWindowCloaked: boolean
+        readonly cloakedWindowCount: number
+      },
+      HyprlandError
+    >
     /** Recount cloaked windows. */
     readonly refreshWindows: (rulesActive: boolean) => Effect.Effect<{
       readonly cloakedWindowCount: number
@@ -75,7 +80,12 @@ export class StreamModeEffects extends Context.Service<
             return Effect.succeed(false)
           }),
         )
-        const hygieneReport = yield* hygiene.enter({ muteChatAudio: config.muteChatAudio ?? true })
+        const hygieneReport = yield* hygiene.enter({
+          dnd: config.dnd ?? true,
+          stayAwake: config.stayAwake ?? true,
+          disableNightlight: config.disableNightlight ?? true,
+          muteChatAudio: config.muteChatAudio ?? true,
+        })
         failures.push(...hygieneReport.failures)
         const windows = yield* hyprland.inspect(cloakPlan, cloaked)
         return {
@@ -150,7 +160,11 @@ export class StreamModeEffects extends Context.Service<
               const { plan: cloakPlan } = yield* plan
               const cloaked = yield* hyprland.toggleFocusedWindow
               const windows = yield* hyprland.inspect(cloakPlan, rulesActive)
-              return { cloaked, cloakedWindowCount: windows.cloakedWindowCount }
+              return {
+                cloaked,
+                focusedWindowCloaked: windows.focusedWindowCloaked,
+                cloakedWindowCount: windows.cloakedWindowCount,
+              }
             }),
           ),
         refreshWindows: (rulesActive) =>

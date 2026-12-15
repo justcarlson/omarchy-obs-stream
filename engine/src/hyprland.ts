@@ -300,6 +300,18 @@ export class Hyprland extends Context.Service<
           return yield* new HyprlandError({ message: "No focused window" })
         }
         const next = !isTagged(client)
+        if (next) {
+          // Ensure the tag-matching rule is active even if Stream Mode itself is off,
+          // so an ad-hoc cloaked window is genuinely hidden from capture right away.
+          yield* persist((s) => ({
+            ...s,
+            cloakRules: [...new Set([...(s.cloakRules ?? []), TAG_RULE_NAME])],
+          }))
+          yield* hyprctl([
+            "eval",
+            `hl.window_rule({ name = ${luaString(TAG_RULE_NAME)}, match = { tag = ${luaString(TAG_NAME)} }, no_screen_share = true, enabled = true })`,
+          ])
+        }
         yield* hyprctl(["dispatch", "tagwindow", `${next ? "+" : "-"}${TAG_NAME}`, `address:${address}`])
         return next
       })

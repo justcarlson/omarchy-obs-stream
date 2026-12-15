@@ -1016,11 +1016,13 @@ export class Obs extends Context.Service<
           withConnection(
             Effect.gen(function* () {
               const problems: Array<string> = []
-              const muted = yield* Effect.result(
-                request("SetInputMute", { inputName: micInput, inputMuted: true }),
-              )
-              if (muted._tag === "Failure") problems.push(muted.failure.message)
-              else set({ micAvailable: true, micMuted: true })
+              if (micInput !== "") {
+                const muted = yield* Effect.result(
+                  request("SetInputMute", { inputName: micInput, inputMuted: true }),
+                )
+                if (muted._tag === "Failure") problems.push(muted.failure.message)
+                else set({ micAvailable: true, micMuted: true })
+              }
               const switched = yield* Effect.result(request("SetCurrentProgramScene", { sceneName: scene }))
               if (switched._tag === "Failure") problems.push(switched.failure.message)
               else {
@@ -1048,11 +1050,13 @@ export class Obs extends Context.Service<
                 set({ currentScene: prior.scene })
                 yield* syncLowerThirdForScene(prior.scene)
               }
-              const unmuted = yield* Effect.result(
-                request("SetInputMute", { inputName: micInput, inputMuted: prior.micMuted }),
-              )
-              if (unmuted._tag === "Failure") problems.push(unmuted.failure.message)
-              else set({ micAvailable: true, micMuted: prior.micMuted })
+              if (micInput !== "") {
+                const unmuted = yield* Effect.result(
+                  request("SetInputMute", { inputName: micInput, inputMuted: prior.micMuted }),
+                )
+                if (unmuted._tag === "Failure") problems.push(unmuted.failure.message)
+                else set({ micAvailable: true, micMuted: prior.micMuted })
+              }
               publish()
               return problems.length === 0
                 ? ({ ok: true, message: prior.scene } satisfies PanicResult)

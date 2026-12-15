@@ -129,6 +129,12 @@ export const PrivacyConfig = Schema.Struct({
   extraWindowTitles: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Skip the built-in window class and title lists. */
   disableDefaultWindows: Schema.optionalKey(Schema.Boolean),
+  /** Turn on Do Not Disturb while Stream Mode is active. */
+  dnd: Schema.optionalKey(Schema.Boolean),
+  /** Turn on stay-awake while Stream Mode is active. */
+  stayAwake: Schema.optionalKey(Schema.Boolean),
+  /** Turn off night light while Stream Mode is active. */
+  disableNightlight: Schema.optionalKey(Schema.Boolean),
   /** Mute chat apps (Slack, Discord, ...) in PipeWire while Stream Mode is active. */
   muteChatAudio: Schema.optionalKey(Schema.Boolean),
   /** OBS scene used by the panic button. */

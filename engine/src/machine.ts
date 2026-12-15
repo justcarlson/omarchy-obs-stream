@@ -140,8 +140,13 @@ export const streamModeSetup = setupEffect({
         ok: Schema.Boolean,
         message: Schema.String,
         cloakedWindowCount: Schema.Finite,
+        focusedWindowCloaked: Schema.Boolean,
       }),
-      PANIC_RESULT: Schema.Struct({ ok: Schema.Boolean, message: Schema.String }),
+      PANIC_RESULT: Schema.Struct({
+        ok: Schema.Boolean,
+        message: Schema.String,
+        engaging: Schema.Boolean,
+      }),
     },
     actions: {
       enterStreamMode: { params: Empty },
@@ -174,20 +179,34 @@ export const streamModeSetup = setupEffect({
         Effect.match({
           onSuccess: (result) => ({
             ok: true,
-            message: result.cloaked ? "Window hidden from capture" : "Window visible to capture",
+            message: result.focusedWindowCloaked
+              ? result.cloaked
+                ? "Window hidden from capture"
+                : "Window still hidden by Stream Mode rule"
+              : "Window visible to capture",
             cloakedWindowCount: result.cloakedWindowCount,
+            focusedWindowCloaked: result.focusedWindowCloaked,
           }),
-          onFailure: (error) => ({ ok: false, message: error.message, cloakedWindowCount: 0 }),
+          onFailure: (error) => ({
+            ok: false,
+            message: error.message,
+            cloakedWindowCount: 0,
+            focusedWindowCloaked: false,
+          }),
         }),
         Effect.flatMap((result) => Effect.sync(() => self.send({ type: "WINDOW_RESULT", ...result }))),
       ),
     engagePanic: ({ self, scene }) =>
       Obs.use((obs) => obs.panicEngage(scene)).pipe(
-        Effect.flatMap((result) => Effect.sync(() => self.send({ type: "PANIC_RESULT", ...result }))),
+        Effect.flatMap((result) =>
+          Effect.sync(() => self.send({ type: "PANIC_RESULT", ...result, engaging: true })),
+        ),
       ),
     restorePanic: ({ self, scene, micMuted }) =>
       Obs.use((obs) => obs.panicRestore({ scene, micMuted })).pipe(
-        Effect.flatMap((result) => Effect.sync(() => self.send({ type: "PANIC_RESULT", ...result }))),
+        Effect.flatMap((result) =>
+          Effect.sync(() => self.send({ type: "PANIC_RESULT", ...result, engaging: false })),
+        ),
       ),
   },
   actors: { rollback },
@@ -324,7 +343,7 @@ export const streamModeSetup = setupEffect({
             ...(event.ok
               ? {
                   cloakedWindowCount: event.cloakedWindowCount,
-                  focusedWindowCloaked: event.message === "Window hidden from capture",
+                  focusedWindowCloaked: event.focusedWindowCloaked,
                 }
               : {}),
             lastOp: nextOp(context, event.ok, event.message),
@@ -332,7 +351,11 @@ export const streamModeSetup = setupEffect({
         }),
 
         PANIC_RESULT: ({ context, event }) => ({
-          context: { ...context, lastOp: nextOp(context, event.ok, event.message) },
+          context: {
+            ...context,
+            panic: event.engaging && !event.ok ? null : context.panic,
+            lastOp: nextOp(context, event.ok, event.message),
+          },
         }),
 
         SHUTDOWN: { target: "shuttingDown" },

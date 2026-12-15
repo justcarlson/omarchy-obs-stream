@@ -63,6 +63,9 @@ o.bind("SUPER + ALT + T", "OBS Trigger lower third", "omarchy-shell io.github.ju
 o.bind("SUPER + ALT + R", "OBS Toggle recording", "omarchy-shell io.github.justcarlson.obs-stream toggleRecord")
 o.bind("SUPER + ALT + N", "OBS Next scene", "omarchy-shell io.github.justcarlson.obs-stream nextScene")
 o.bind("SUPER + ALT + P", "OBS Previous scene", "omarchy-shell io.github.justcarlson.obs-stream prevScene")
+o.bind("SUPER + ALT + B", "OBS BRB panic curtain", "omarchy-shell io.github.justcarlson.obs-stream togglePanic")
+o.bind("SUPER + ALT + V", "OBS Toggle privacy stream mode", "omarchy-shell io.github.justcarlson.obs-stream toggleStreamMode")
+o.bind("SUPER + ALT + W", "OBS Cloak focused window", "omarchy-shell io.github.justcarlson.obs-stream toggleWindowCloak")
 ```
 
 ### Bar & Panel Shortcuts
@@ -70,13 +73,13 @@ o.bind("SUPER + ALT + P", "OBS Previous scene", "omarchy-shell io.github.justcar
 - **Bar left-click**: open/close panel
 - **Bar middle-click**: instant OBS-only mic mute toggle
 - **Bar right-click**: add chapter marker while recording (otherwise toggle panel)
-- **Inside panel**: `M` mic mute · `D` desktop audio · `1`–`9` switch scene · `Up`/`Down` + `Enter` select scene · `C` focus chapter input (`Shift+C` quick chapter) · `L` lower third · `R` record · `P` pause/resume recording · `S` stream (press twice to confirm stop) · `Esc` close
+- **Inside panel**: `B` BRB panic · `V` stream mode · `W` cloak focused window · `M` mic mute · `D` desktop audio · `1`–`9` switch scene · `Up`/`Down` + `Enter` select scene · `C` focus chapter input (`Shift+C` quick chapter) · `L` lower third · `R` record · `P` pause/resume recording · `S` stream (press twice to confirm stop) · `Esc` close
 
 ### IPC Reference
 
 All actions are exposed via `omarchy-shell io.github.justcarlson.obs-stream <method>`:
 
-`toggle`, `open`, `close`, `toggleMic`, `muteMic`, `unmuteMic`, `toggleDesktopAudio`, `switchScene <name>`, `nextScene`, `prevScene`, `toggleRecord`, `toggleRecordPause`, `toggleStream`, `addChapter [name]`, `triggerLowerThird`, `hideLowerThird`, `refresh`.
+`toggle`, `open`, `close`, `toggleMic`, `muteMic`, `unmuteMic`, `toggleDesktopAudio`, `switchScene <name>`, `nextScene`, `prevScene`, `toggleRecord`, `toggleRecordPause`, `toggleStream`, `addChapter [name]`, `triggerLowerThird`, `hideLowerThird`, `toggleStreamMode`, `enableStreamMode`, `disableStreamMode`, `togglePanic`, `toggleWindowCloak`, `refresh`.
 
 ## Stream Mode
 
@@ -106,6 +109,9 @@ Create `~/.config/omarchy/obs-stream-privacy.json`. Every key is optional. A mis
 {
   "autoActivate": true,
   "cloakBar": true,
+  "dnd": true,
+  "stayAwake": true,
+  "disableNightlight": true,
   "extraLayers": ["my-overlay"],
   "extraWindowClasses": ["MyChatApp"],
   "extraWindowTitles": ["Payroll"],
@@ -131,8 +137,6 @@ Send one JSON object per line on the engine's standard input. Each gets `{"type"
 | `{"cmd":"hypr_reloaded"}` | Re-apply the rules after a Hyprland config reload. No reply. |
 
 Add `"notify": true` to any command to ask the panel for a desktop notification. State messages carry `streamModeActive`, `streamModeMode`, `streamModeAutoActivate`, `panicActive`, `panicScene`, `cloakedRuleCount`, `cloakedWindowCount`, `focusedWindowCloaked`, `dndActive`, `stayAwakeActive` and `barCloaked` next to the existing OBS fields. `obs-stream-bridge --status` prints one state as JSON and exits.
-
-The panel buttons, hotkeys and `omarchy-shell` IPC methods for Stream Mode ship with the panel update. This engine does not change the panel or your Hyprland bindings.
 
 ## Development
 

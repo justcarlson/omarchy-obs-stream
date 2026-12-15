@@ -356,6 +356,17 @@ describe("panic", () => {
     }),
   )
 
+  live("clears panicActive when OBS rejects the panic scene", () =>
+    Effect.gen(function* () {
+      const env = yield* makeEnv({ privacy: { panicScene: "Missing Scene" } })
+      const engine = yield* startConnected(env)
+      const reply = yield* engine.call({ cmd: "toggle_panic" })
+      expect(reply.ok).toBe(false)
+      expect(reply.data).toMatchObject({ panicActive: false })
+      expect(engine.state().panicActive).toBe(false)
+    }),
+  )
+
   live("undoes a panic when the engine shuts down", () =>
     Effect.gen(function* () {
       const env = yield* makeEnv()
@@ -413,12 +424,30 @@ describe("cloak rules", () => {
       expect(hidden).toMatchObject({ ok: true, message: "Window hidden from capture", notify: true })
       expect(hidden.data).toMatchObject({ focusedWindowCloaked: true })
       expect(env.desktop.state.clients[0]?.tags).toContain("stream-private")
+      expect(env.desktop.rules.has("obs-stream-tag")).toBe(true)
       yield* engine.until("state shows it", () => engine.state().focusedWindowCloaked === true)
 
       const shown = yield* engine.call({ cmd: "toggle_window_cloak" })
       expect(shown).toMatchObject({ ok: true, message: "Window visible to capture" })
       expect(env.desktop.state.clients[0]?.tags).not.toContain("stream-private")
       yield* engine.until("state clears", () => engine.state().focusedWindowCloaked === false)
+    }),
+  )
+
+  live("keeps focusedWindowCloaked true when untagging a rule-protected window during Stream Mode", () =>
+    Effect.gen(function* () {
+      const env = yield* makeEnv({
+        desktop: {
+          clients: [{ address: "0xb2", class: "Slack", title: "chat", tags: ["stream-private"] }],
+          focused: "0xb2",
+        },
+      })
+      const engine = yield* startConnected(env)
+      yield* engine.call({ cmd: "set_stream_mode", mode: "manual" })
+      yield* waitActive(engine, true)
+      const untagged = yield* engine.call({ cmd: "toggle_window_cloak" })
+      expect(untagged).toMatchObject({ ok: true, data: { focusedWindowCloaked: true } })
+      expect(engine.state().focusedWindowCloaked).toBe(true)
     }),
   )
 
@@ -480,6 +509,27 @@ describe("cloak rules", () => {
       const state = yield* waitActive(engine, true)
       expect(state.barCloaked).toBe(false)
       expect([...env.desktop.rules.values()].some((rule) => rule.pattern.includes("omarchy-bar"))).toBe(false)
+    }),
+  )
+
+  live("honors dnd, stayAwake and disableNightlight opt-outs in the privacy config", () =>
+    Effect.gen(function* () {
+      const env = yield* makeEnv({
+        privacy: { dnd: false, stayAwake: false, disableNightlight: false, muteChatAudio: false },
+        desktop: {
+          dnd: false,
+          stayAwake: false,
+          nightlight: { enabled: true, temperature: 3800 },
+          sinkInputs: CHAT,
+        },
+      })
+      const engine = yield* startConnected(env)
+      yield* engine.call({ cmd: "set_stream_mode", mode: "manual" })
+      yield* waitActive(engine, true)
+      expect(env.desktop.state.dnd).toBe(false)
+      expect(env.desktop.state.stayAwake).toBe(false)
+      expect(env.desktop.state.nightlight).toBe(3800)
+      expect(env.desktop.state.sinkInputs.find((input) => input.app === "Slack")?.mute).toBe(false)
     }),
   )
 
