@@ -71,7 +71,7 @@ export class DuckEffects extends Context.Service<
           // Only restore when OBS is still at our ducked volume; a manual user change always wins.
           if (volumesMatch(current.value.volumeMul, duck.duckedVolumeMul)) {
             const restored = yield* obs.setDesktopVolume(duck.priorVolumeMul, duck.inputName)
-            if (!restored) return false
+            if (restored !== "applied") return false
           }
           yield* dropRecovery
           return true
@@ -100,11 +100,13 @@ export class DuckEffects extends Context.Service<
                     Effect.orElseSucceed(() => false),
                   )
                 if (!persisted) return null
-                const applied = yield* obs.setDesktopVolume(duck.duckedVolumeMul, duck.inputName)
-                if (!applied) {
+                const outcome = yield* obs.setDesktopVolume(duck.duckedVolumeMul, duck.inputName)
+                if (outcome === "rejected") {
                   yield* dropRecovery
                   return null
                 }
+                // On "applied" or "uncertain" (socket lost after sending), keep recovery so
+                // reconnect, dictation end, or next startup can reconcile and restore if OBS applied it.
                 return duck
               }),
             )

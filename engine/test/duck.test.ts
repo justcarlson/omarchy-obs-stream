@@ -397,6 +397,33 @@ describe("Hex dictation audio ducking", () => {
       yield* engine.until("re-attached hex logs", () => env.desktop.hex.followStarts() >= 2)
     }),
   )
+
+  live("preserves recovery and restores volume when OBS drops the socket after applying SetInputVolume", () =>
+    Effect.gen(function* () {
+      const env = yield* makeEnv({
+        obs: { desktopVolumeMul: 1.0, dropAfterRequest: ["SetInputVolume"] },
+        desktop: { hex: { installed: true, duckVolume: 0.2 } },
+      })
+      const engine = yield* startConnected(env)
+      yield* engine.until("hex logs attached", () => env.desktop.hex.followStarts() === 1)
+
+      // OBS applies SetInputVolume (1.0 -> 0.2) then closes the socket before sending the op=7 reply.
+      startDictation(env)
+      yield* engine.until("duck applied before drop", () => closeTo(env.obs.state.desktopVolumeMul, 0.2))
+      yield* engine.until("OBS disconnected", () => engine.state().connected === false)
+      // Recovery snapshot must still be preserved across the uncertain transport failure.
+      expect(yield* snapshot(env)).toMatchObject({
+        desktopDuck: { inputName: "Desktop Audio", priorVolumeMul: 1.0, duckedVolumeMul: 0.2 },
+      })
+
+      finishDictation(env)
+      yield* engine.until("OBS reconnected", () => engine.state().connected === true, 12_000)
+      yield* engine.until("restored to 1.0 after reconnect", () =>
+        closeTo(env.obs.state.desktopVolumeMul, 1.0),
+      )
+      expect(yield* snapshot(env)).toBeUndefined()
+    }),
+  )
 })
 
 describe("Shell.spawnLines + Hex.layer real child process", () => {

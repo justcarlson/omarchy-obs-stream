@@ -29,6 +29,8 @@ export interface MockObsOptions {
   readonly scene?: string
   /** Request types that answer with a failure status. */
   readonly failing?: ReadonlyArray<string>
+  /** Request types that mutate OBS state then drop the client socket before replying. */
+  readonly dropAfterRequest?: ReadonlyArray<string>
 }
 
 type Socket = Bun.ServerWebSocket<undefined>
@@ -69,6 +71,7 @@ export const startMockObs = (options: MockObsOptions = {}): MockObs => {
   const micName = options.micName ?? "Mic/Aux"
   const desktopName = options.desktopName ?? "Desktop Audio"
   const failing = new Set(options.failing ?? [])
+  const dropAfter = new Set(options.dropAfterRequest ?? [])
   const clients = new Set<Socket>()
   const requests: Array<RecordedRequest> = []
   const frames: Array<string> = []
@@ -272,6 +275,10 @@ export const startMockObs = (options: MockObsOptions = {}): MockObs => {
         const data = (message.d["requestData"] ?? {}) as Record<string, unknown>
         requests.push({ type, data })
         const { ok, response } = answer(type, data)
+        if (dropAfter.delete(type)) {
+          ws.close(1001, "dropped before reply")
+          return
+        }
         send(ws, {
           op: 7,
           d: {

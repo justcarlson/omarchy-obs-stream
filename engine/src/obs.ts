@@ -75,6 +75,14 @@ export interface DesktopVolume {
   readonly volumeMul: number
 }
 
+/**
+ * Outcome of `setDesktopVolume`:
+ * - `"applied"`: OBS confirmed the request.
+ * - `"rejected"`: OBS was not connected or explicitly refused the request (volume unchanged).
+ * - `"uncertain"`: the socket dropped or timed out after sending (OBS may have applied it).
+ */
+export type SetVolumeResult = "applied" | "rejected" | "uncertain"
+
 export const emptyObsState = (error = ""): ObsState => ({
   connected: false,
   streaming: false,
@@ -305,8 +313,8 @@ export class Obs extends Context.Service<
     }) => Effect.Effect<PanicResult>
     /** Read the OBS desktop audio input's name and linear volume multiplier. `None` when unreachable. */
     readonly getDesktopVolume: (inputName?: string) => Effect.Effect<Option.Option<DesktopVolume>>
-    /** Set the OBS desktop audio input's linear volume multiplier. Returns `true` when OBS accepted it. */
-    readonly setDesktopVolume: (volumeMul: number, inputName?: string) => Effect.Effect<boolean>
+    /** Set the OBS desktop audio input's linear volume multiplier. */
+    readonly setDesktopVolume: (volumeMul: number, inputName?: string) => Effect.Effect<SetVolumeResult>
     /** Stream of `InputVolumeChanged` events from OBS. */
     readonly volumeChanges: Stream.Stream<DesktopVolume>
     /** Connect once, read the state and close. For `--status`. */
@@ -1108,20 +1116,23 @@ export class Obs extends Context.Service<
             }),
           )
 
-        const setDesktopVolume = (volumeMul: number, inputName?: string): Effect.Effect<boolean> =>
+        const setDesktopVolume = (volumeMul: number, inputName?: string): Effect.Effect<SetVolumeResult> =>
           lock.withPermits(1)(
             Effect.gen(function* () {
-              if (conn === undefined) return false
+              if (conn === undefined) return "rejected" satisfies SetVolumeResult
               const target = inputName ?? desktopInput
-              if (target === "") return false
+              if (target === "") return "rejected" satisfies SetVolumeResult
               const result = yield* Effect.result(
                 request("SetInputVolume", { inputName: target, inputVolumeMul: volumeMul }),
               )
               if (result._tag === "Failure") {
-                if (result.failure._tag === "ObsSocketError") yield* disconnect("")
-                return false
+                if (result.failure._tag === "ObsSocketError") {
+                  yield* disconnect("")
+                  return "uncertain" satisfies SetVolumeResult
+                }
+                return "rejected" satisfies SetVolumeResult
               }
-              return true
+              return "applied" satisfies SetVolumeResult
             }),
           )
 

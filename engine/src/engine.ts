@@ -206,10 +206,6 @@ export const runWatch = (options: EngineOptions, lines: Stream.Stream<string>) =
             const context = actor.getSnapshot().context
             const state = composeState(obsState, context)
             const json = JSON.stringify(state)
-            if (force || json !== lastStateJson) {
-              lastStateJson = json
-              yield* emitter.emit({ type: "state", state })
-            }
             yield* writeStatus({
               active: context.active,
               mode: context.mode,
@@ -217,6 +213,10 @@ export const runWatch = (options: EngineOptions, lines: Stream.Stream<string>) =
               cloakedRuleCount: context.cloakedRuleCount,
               cloakedWindowCount: context.cloakedWindowCount,
             })
+            if (force || json !== lastStateJson) {
+              lastStateJson = json
+              yield* emitter.emit({ type: "state", state })
+            }
           }),
         )
 
