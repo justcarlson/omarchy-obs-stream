@@ -7,11 +7,13 @@ import qs.Commons as Commons
 import qs.Ui
 import "Store.js" as Store
 
-// OBS Studio bar status pill + keyboard-driven streaming control panel.
+// OBS Studio bar status pill + keyboard-driven streaming & privacy control panel.
 // IPC target `io.github.justcarlson.obs-stream` supports instant hotkey commands:
 //   toggle, open, close, toggleMic, muteMic, unmuteMic, toggleDesktopAudio,
 //   switchScene <name>, nextScene, prevScene, toggleRecord, toggleRecordPause,
-//   toggleStream, addChapter [name], triggerLowerThird, hideLowerThird, refresh.
+//   toggleStream, addChapter [name], triggerLowerThird, hideLowerThird,
+//   toggleStreamMode, enableStreamMode, disableStreamMode, togglePanic,
+//   toggleWindowCloak, refresh.
 Panel {
   id: root
   moduleName: "io.github.justcarlson.obs-stream"
@@ -35,6 +37,7 @@ Panel {
   readonly property string micInputSetting: Store.sanitizePlainText(root.setting("micInput", ""), 120)
   readonly property string desktopInputSetting: Store.sanitizePlainText(root.setting("desktopInput", ""), 120)
   readonly property string lowerThirdSourceSetting: Store.sanitizePlainText(root.setting("lowerThirdSource", "Lower Third"), 120)
+  readonly property string panicSceneSetting: Store.sanitizePlainText(root.setting("panicScene", ""), 120)
 
   // Can be turned off via `omarchy agent look plugin --set bridgeEnabled=false ...`
   // to inspect deterministic bar states without touching live OBS.
@@ -67,45 +70,88 @@ Panel {
   property string statusNotice: ""
   property bool statusNoticeIsError: false
 
+  // Mirrored Stream Mode / Privacy state properties.
+  property bool streamModeSupported: false
+  property bool streamModeActive: false
+  property string streamModeMode: "off"
+  property bool streamModeAutoActivate: true
+  property bool panicActive: false
+  property string panicScene: "Be Right Back"
+  property int cloakedRuleCount: 0
+  property int cloakedWindowCount: 0
+  property bool focusedWindowCloaked: false
+  property bool dndActive: false
+  property bool stayAwakeActive: false
+  property bool barCloaked: false
+
   readonly property bool isActiveOutput: connected && (streaming || recording)
-  readonly property bool showUrgent: connected && (streaming || recording || micMuted)
+  readonly property bool showUrgent: panicActive || (connected && (streaming || recording || micMuted))
+  readonly property bool isVerticalBar: bar ? Boolean(bar.vertical) : false
 
   readonly property string barGlyph: {
-    if (!connected) return "\u{F1721}"           // md-broadcast_off
-    if (micMuted) return "\u{F036D}"             // md-microphone_off
-    if (streaming) return "\u{F1720}"            // md-broadcast
-    if (recording) return "\u{F0EC2}"            // md-record_circle
-    return "\u{F1720}"                           // md-broadcast
+    if (panicActive) return "\u{F0ECC}"             // md-shield_alert
+    if (!connected) {
+      return streamModeActive ? "\u{F0565}" : "\u{F1721}"  // md-shield_check / md-broadcast_off
+    }
+    if (micMuted) return "\u{F036D}"                 // md-microphone_off
+    if (streaming) return "\u{F1720}"                // md-broadcast
+    if (recording) return "\u{F0EC2}"                // md-record_circle
+    if (streamModeActive) return "\u{F0565}"         // md-shield_check
+    return "\u{F1720}"                               // md-broadcast
   }
 
   readonly property string barLabel: {
-    if (!connected) return ""
-    if (streaming) {
-      if (streamReconnecting) return strings.t("bar.reconnecting")
-      if (micMuted) return strings.t("bar.liveMuted").arg(streamTimecode)
-      if (recording) return strings.t("bar.liveRec").arg(streamTimecode)
-      return strings.t("bar.live").arg(streamTimecode)
+    if (isVerticalBar) return ""
+    if (panicActive) return strings.t("bar.brb")
+    if (connected) {
+      if (streaming) {
+        if (streamReconnecting) return strings.t("bar.reconnecting")
+        if (micMuted) return strings.t("bar.liveMuted").arg(streamTimecode)
+        if (recording) return strings.t("bar.liveRec").arg(streamTimecode)
+        return strings.t("bar.live").arg(streamTimecode)
+      }
+      if (recording) {
+        if (micMuted) return strings.t("bar.recMuted").arg(recordTimecode)
+        if (recordPaused) return strings.t("bar.recPaused").arg(recordTimecode)
+        return strings.t("bar.rec").arg(recordTimecode)
+      }
+      if (micMuted) return strings.t("bar.micMuted")
     }
-    if (recording) {
-      if (micMuted) return strings.t("bar.recMuted").arg(recordTimecode)
-      if (recordPaused) return strings.t("bar.recPaused").arg(recordTimecode)
-      return strings.t("bar.rec").arg(recordTimecode)
-    }
-    if (micMuted) return strings.t("bar.micMuted")
+    if (streamModeActive) return strings.t("bar.safe")
     return ""
   }
 
+  readonly property string privacySummary: {
+    if (panicActive) return strings.t("tooltip.privacyBrb")
+    if (streamModeActive) {
+      if (cloakedWindowCount > 0) {
+        return strings.t("tooltip.privacyActive").arg(Commons.I18n.formatNumber(cloakedWindowCount))
+      }
+      return strings.t("tooltip.privacyActiveBasic")
+    }
+    if (streamModeMode === "auto") return strings.t("tooltip.privacyAuto")
+    return strings.t("tooltip.privacyOff")
+  }
+
   readonly property string barTooltip: {
-    if (!connected) return strings.t("tooltip.offline")
+    if (!connected) {
+      return streamModeSupported
+        ? strings.t("tooltip.offlinePrivacy").arg(privacySummary)
+        : strings.t("tooltip.offline")
+    }
     var sceneText = Store.sanitizePlainText(currentScene || strings.t("status.noScene"), 80)
     var micText = micMuted ? strings.t("audio.muted") : strings.t("audio.live")
     if (streaming || recording) {
       var parts = []
       if (streaming) parts.push(streamReconnecting ? strings.t("status.reconnecting") : strings.t("status.live").arg(streamTimecode))
       if (recording) parts.push(recordPaused ? strings.t("status.paused").arg(recordTimecode) : strings.t("status.rec").arg(recordTimecode))
-      return strings.t("tooltip.active").arg(parts.join(" · ")).arg(sceneText).arg(micText)
+      return streamModeSupported
+        ? strings.t("tooltip.activePrivacy").arg(parts.join(" · ")).arg(sceneText).arg(micText).arg(privacySummary)
+        : strings.t("tooltip.active").arg(parts.join(" · ")).arg(sceneText).arg(micText)
     }
-    return strings.t("tooltip.ready").arg(sceneText).arg(micText)
+    return streamModeSupported
+      ? strings.t("tooltip.readyPrivacy").arg(sceneText).arg(micText).arg(privacySummary)
+      : strings.t("tooltip.ready").arg(sceneText).arg(micText)
   }
 
   implicitWidth: button.implicitWidth
@@ -129,10 +175,30 @@ Panel {
     if (bridgeEnabled) Store.notifyPanelOpen()
   }
 
+  // Re-apply live Hyprland no_screen_share rules after any `hyprctl reload`.
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (root.bridgeEnabled && root.streamModeSupported && Store.isLeader(root) && event && event.name === "configreloaded") {
+        Store.sendCommand({ cmd: "hypr_reloaded" })
+      }
+    }
+  }
+
   function startBridge() {
     if (!bridgeEnabled) return
     if (!bridgeProc.running) {
-      var argv = ["python3", pluginDir + "/bin/obs-bridge.py", "--watch"]
+      // Prefer the Bun/Effect stream-mode engine binary when present; fall back
+      // cleanly to the zero-dependency Python bridge until it is installed.
+      var argv = [
+        "sh", "-c",
+        'bin="$1"; py="$2"; panic="$3"; shift 3; if [ -x "$bin" ]; then if [ -n "$panic" ]; then exec "$bin" "$@" --panic-scene "$panic"; else exec "$bin" "$@"; fi; else exec python3 "$py" "$@"; fi',
+        "_",
+        pluginDir + "/bin/obs-stream-bridge",
+        pluginDir + "/bin/obs-bridge.py",
+        panicSceneSetting,
+        "--watch"
+      ]
       if (micInputSetting !== "") argv.push("--mic-input", micInputSetting)
       if (desktopInputSetting !== "") argv.push("--desktop-input", desktopInputSetting)
       if (lowerThirdSourceSetting !== "") argv.push("--lower-third-source", lowerThirdSourceSetting)
@@ -178,6 +244,18 @@ Panel {
     root.chapterCount = st.chapterCount
     root.lastChapter = st.lastChapter
     root.bridgeError = st.error
+    root.streamModeSupported = st.streamModeSupported
+    root.streamModeActive = st.streamModeActive
+    root.streamModeMode = st.streamModeMode
+    root.streamModeAutoActivate = st.streamModeAutoActivate
+    root.panicActive = st.panicActive
+    root.panicScene = st.panicScene
+    root.cloakedRuleCount = st.cloakedRuleCount
+    root.cloakedWindowCount = st.cloakedWindowCount
+    root.focusedWindowCloaked = st.focusedWindowCloaked
+    root.dndActive = st.dndActive
+    root.stayAwakeActive = st.stayAwakeActive
+    root.barCloaked = st.barCloaked
   }
 
   function showNotice(text, isError) {
@@ -225,6 +303,20 @@ Panel {
       text = (msg.data && msg.data.recording) ? strings.t("notify.recordStarted") : strings.t("notify.recordStopped")
     } else if (action === "toggle_stream") {
       text = (msg.data && msg.data.streaming) ? strings.t("notify.streamStarted") : strings.t("notify.streamStopped")
+    } else if (action === "toggle_stream_mode" || action === "set_stream_mode") {
+      if (msg.data && msg.data.streamModeActive !== undefined) {
+        text = msg.data.streamModeActive ? strings.t("notify.streamModeOn") : strings.t("notify.streamModeOff")
+      } else if (msg.data && msg.data.streamModeMode === "auto") {
+        text = strings.t("notify.streamModeAuto")
+      } else {
+        text = rawMsg || (root.streamModeActive ? strings.t("notify.streamModeOn") : strings.t("notify.streamModeOff"))
+      }
+    } else if (action === "toggle_panic") {
+      var engaged = (msg.data && msg.data.panicActive !== undefined) ? Boolean(msg.data.panicActive) : root.panicActive
+      text = engaged ? strings.t("notify.panicOn") : strings.t("notify.panicOff")
+    } else if (action === "toggle_window_cloak") {
+      var cloaked = (msg.data && msg.data.focusedWindowCloaked !== undefined) ? Boolean(msg.data.focusedWindowCloaked) : root.focusedWindowCloaked
+      text = cloaked ? strings.t("notify.windowCloaked") : strings.t("notify.windowUncloaked")
     }
 
     if (text !== "") {
@@ -250,6 +342,42 @@ Panel {
     Store.sendCommand(payload)
   }
   function cmdHideLowerThird(notify) { Store.sendCommand({ cmd: "hide_lower_third", notify: Boolean(notify) }) }
+  function cmdToggleStreamMode(notify) {
+    if (!root.streamModeSupported) {
+      var msg = strings.t("error.streamModeUnavailable")
+      showNotice(msg, true)
+      if (notify) sendDesktopNotification(msg)
+      return
+    }
+    Store.sendCommand({ cmd: "toggle_stream_mode", notify: Boolean(notify) })
+  }
+  function cmdSetStreamMode(mode, notify) {
+    if (!root.streamModeSupported) {
+      var msg = strings.t("error.streamModeUnavailable")
+      showNotice(msg, true)
+      if (notify) sendDesktopNotification(msg)
+      return
+    }
+    Store.sendCommand({ cmd: "set_stream_mode", mode: Store.sanitizeStreamMode(mode), notify: Boolean(notify) })
+  }
+  function cmdTogglePanic(notify) {
+    if (!root.streamModeSupported) {
+      var msg = strings.t("error.streamModeUnavailable")
+      showNotice(msg, true)
+      if (notify) sendDesktopNotification(msg)
+      return
+    }
+    Store.sendCommand({ cmd: "toggle_panic", notify: Boolean(notify) })
+  }
+  function cmdToggleWindowCloak(notify) {
+    if (!root.streamModeSupported) {
+      var msg = strings.t("error.streamModeUnavailable")
+      showNotice(msg, true)
+      if (notify) sendDesktopNotification(msg)
+      return
+    }
+    Store.sendCommand({ cmd: "toggle_window_cloak", notify: Boolean(notify) })
+  }
   function cmdRefresh() { Store.sendCommand({ cmd: "refresh", notify: false }) }
 
   function monitorName() {
@@ -327,6 +455,11 @@ Panel {
     function addChapter(chapterName: string): void { root.cmdAddChapter(chapterName || "", true) }
     function triggerLowerThird(): void { root.cmdTriggerLowerThird(null, true) }
     function hideLowerThird(): void { root.cmdHideLowerThird(true) }
+    function toggleStreamMode(): void { root.cmdToggleStreamMode(true) }
+    function enableStreamMode(): void { root.cmdSetStreamMode("manual", true) }
+    function disableStreamMode(): void { root.cmdSetStreamMode("off", true) }
+    function togglePanic(): void { root.cmdTogglePanic(true) }
+    function toggleWindowCloak(): void { root.cmdToggleWindowCloak(true) }
     function refresh(): void { root.cmdRefresh() }
   }
 
@@ -336,9 +469,10 @@ Panel {
     bar: root.bar
     text: root.barGlyph
     labelText: root.barLabel
-    active: root.showUrgent
+    active: root.showUrgent || root.streamModeActive
+    activeColor: root.showUrgent ? root.urgent : root.accent
     tooltipText: root.barTooltip
-    opacity: root.connected || root.opened ? 1.0 : 0.55
+    opacity: root.connected || root.opened || root.streamModeActive || root.panicActive ? 1.0 : 0.55
     Behavior on opacity {
       NumberAnimation { duration: Style.duration(150); easing.type: Easing.OutCubic }
     }
@@ -361,8 +495,8 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: panel.loadedContent
-    contentWidth: panel.fittedContentWidth(Style.space(380))
-    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight, Style.space(620))
+    contentWidth: panel.fittedContentWidth(Style.space(400))
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight, Style.space(720))
 
     content: PanelBody {
       anchors.fill: parent
