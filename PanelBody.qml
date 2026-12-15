@@ -524,11 +524,11 @@ PanelKeyCatcher {
       var list = host.scenes || []
       if (idx >= 0 && idx < list.length) host.cmdSwitchScene(list[idx], false)
     } else if (k === "b") {
-      host.cmdTogglePanic(false)
+      if (host.streamModeSupported) host.cmdTogglePanic(false)
     } else if (k === "v") {
-      host.cmdToggleStreamMode(false)
+      if (host.streamModeSupported) host.cmdToggleStreamMode(false)
     } else if (k === "w") {
-      host.cmdToggleWindowCloak(false)
+      if (host.streamModeSupported) host.cmdToggleWindowCloak(false)
     } else if (k === "m") {
       host.cmdToggleMic(false)
     } else if (k === "d") {
@@ -702,129 +702,135 @@ PanelKeyCatcher {
         foreground: body.foreground
       }
 
-      // ==== 2. Privacy & Emergency (Highest-speed safety controls) ====
-      SectionBar {
+      // ==== 2. Privacy & Emergency (shown when bridge supports Stream Mode) ====
+      Column {
+        visible: host.streamModeSupported
         width: parent.width
-        title: strings.t("section.privacy")
-        meta: "B · W · V"
-      }
+        spacing: Style.space(10)
 
-      // Emergency BRB Panic + Quick Cloak Window — flush 50/50 split.
-      RowLayout {
-        width: parent.width
-        spacing: body.gridGap
-
-        ActionTile {
-          Layout.fillWidth: true
-          Layout.preferredWidth: 1
-          Layout.preferredHeight: body.controlH
-          tone: host.panicActive ? "danger-solid" : "urgent"
-          iconText: "\u{F0ECC}" // md-shield_alert
-          text: host.panicActive ? strings.t("privacy.brbActive") : strings.t("privacy.brb")
-          shortcutHint: "B"
-          tooltipText: strings.t("privacy.brbTooltip").arg(host.panicScene || "Be Right Back")
-          onClicked: host.cmdTogglePanic(false)
-        }
-
-        ActionTile {
-          Layout.fillWidth: true
-          Layout.preferredWidth: 1
-          Layout.preferredHeight: body.controlH
-          tone: host.focusedWindowCloaked ? "accent" : "normal"
-          iconText: host.focusedWindowCloaked ? "\u{F0208}" : "\u{F0209}" // md-eye / md-eye_off
-          text: host.focusedWindowCloaked ? strings.t("privacy.uncloak") : strings.t("privacy.cloak")
-          shortcutHint: "W"
-          tooltipText: strings.t("privacy.cloakTooltip")
-          onClicked: host.cmdToggleWindowCloak(false)
-        }
-      }
-
-      // Stream Mode privacy shield row (shares exact rails with Audio rows).
-      AlignedToggleRow {
-        id: streamModeRow
-        readonly property bool hasChips: host.streamModeActive && (
-          host.cloakedWindowCount > 0 || host.cloakedRuleCount > 0 ||
-          host.dndActive || host.barCloaked || host.stayAwakeActive
-        )
-        width: parent.width
-        prominent: host.streamModeActive
-        alertTone: host.streamModeActive ? "accent" : "none"
-        iconText: host.streamModeActive ? "\u{F0565}" : "\u{F099E}" // md-shield_check / md-shield_off
-        iconColor: host.streamModeActive ? body.accent : body.dim
-        title: strings.t("privacy.streamMode")
-        subtitle: streamModeRow.hasChips ? ""
-          : host.streamModeActive ? strings.t("privacy.hintActive")
-          : host.streamModeMode === "auto" ? strings.t("privacy.hintAuto")
-          : strings.t("privacy.hintOff")
-        stateText: host.streamModeActive ? strings.t("privacy.stateSafe")
-          : host.streamModeMode === "auto" ? strings.t("privacy.stateAuto")
-          : strings.t("privacy.stateOff")
-        stateColor: host.streamModeActive ? body.accent : body.dim
-        stateBold: host.streamModeActive
-        checked: host.streamModeActive
-        onToggled: host.cmdToggleStreamMode(false)
-
-        // Subtle privacy status chips shown directly inside the row when active.
-        Flow {
-          visible: streamModeRow.hasChips
+        SectionBar {
           width: parent.width
-          spacing: Style.space(4)
+          title: strings.t("section.privacy")
+          meta: "B · W · V"
+        }
 
-          StatusChip {
-            visible: host.cloakedWindowCount > 0
-            text: strings.t("privacy.chipCloaked").arg(Commons.I18n.formatNumber(host.cloakedWindowCount))
-            toneColor: body.foreground
-            filled: false
-            fontSize: Math.max(9, Style.font.caption - 1)
-            padH: Style.space(5)
-            padV: Style.space(1)
+        // Emergency BRB Panic + Quick Cloak Window — flush 50/50 split.
+        RowLayout {
+          width: parent.width
+          spacing: body.gridGap
+
+          ActionTile {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            Layout.preferredHeight: body.controlH
+            tone: host.panicActive ? "danger-solid" : "urgent"
+            iconText: "\u{F0ECC}" // md-shield_alert
+            text: host.panicActive ? strings.t("privacy.brbActive") : strings.t("privacy.brb")
+            shortcutHint: "B"
+            tooltipText: strings.t("privacy.brbTooltip").arg(host.panicScene || "Be Right Back")
+            onClicked: host.cmdTogglePanic(false)
           }
 
-          StatusChip {
-            visible: host.cloakedWindowCount === 0 && host.cloakedRuleCount > 0
-            text: strings.t("privacy.chipRules").arg(Commons.I18n.formatNumber(host.cloakedRuleCount))
-            toneColor: body.dim
-            filled: false
-            fontSize: Math.max(9, Style.font.caption - 1)
-            padH: Style.space(5)
-            padV: Style.space(1)
-          }
-
-          StatusChip {
-            visible: host.dndActive
-            text: strings.t("privacy.chipDnd")
-            toneColor: body.dim
-            filled: false
-            fontSize: Math.max(9, Style.font.caption - 1)
-            padH: Style.space(5)
-            padV: Style.space(1)
-          }
-
-          StatusChip {
-            visible: host.barCloaked
-            text: strings.t("privacy.chipBar")
-            toneColor: body.dim
-            filled: false
-            fontSize: Math.max(9, Style.font.caption - 1)
-            padH: Style.space(5)
-            padV: Style.space(1)
-          }
-
-          StatusChip {
-            visible: host.stayAwakeActive
-            text: strings.t("privacy.chipAwake")
-            toneColor: body.dim
-            filled: false
-            fontSize: Math.max(9, Style.font.caption - 1)
-            padH: Style.space(5)
-            padV: Style.space(1)
+          ActionTile {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            Layout.preferredHeight: body.controlH
+            tone: host.focusedWindowCloaked ? "accent" : "normal"
+            iconText: host.focusedWindowCloaked ? "\u{F0208}" : "\u{F0209}" // md-eye / md-eye_off
+            text: host.focusedWindowCloaked ? strings.t("privacy.uncloak") : strings.t("privacy.cloak")
+            shortcutHint: "W"
+            tooltipText: strings.t("privacy.cloakTooltip")
+            onClicked: host.cmdToggleWindowCloak(false)
           }
         }
-      }
 
-      PanelSeparator {
-        width: parent.width
-        foreground: body.foreground
+        // Stream Mode privacy shield row (shares exact rails with Audio rows).
+        AlignedToggleRow {
+          id: streamModeRow
+          readonly property bool hasChips: host.streamModeActive && (
+            host.cloakedWindowCount > 0 || host.cloakedRuleCount > 0 ||
+            host.dndActive || host.barCloaked || host.stayAwakeActive
+          )
+          width: parent.width
+          prominent: host.streamModeActive
+          alertTone: host.streamModeActive ? "accent" : "none"
+          iconText: host.streamModeActive ? "\u{F0565}" : "\u{F099E}" // md-shield_check / md-shield_off
+          iconColor: host.streamModeActive ? body.accent : body.dim
+          title: strings.t("privacy.streamMode")
+          subtitle: streamModeRow.hasChips ? ""
+            : host.streamModeActive ? strings.t("privacy.hintActive")
+            : host.streamModeMode === "auto" ? strings.t("privacy.hintAuto")
+            : strings.t("privacy.hintOff")
+          stateText: host.streamModeActive ? strings.t("privacy.stateSafe")
+            : host.streamModeMode === "auto" ? strings.t("privacy.stateAuto")
+            : strings.t("privacy.stateOff")
+          stateColor: host.streamModeActive ? body.accent : body.dim
+          stateBold: host.streamModeActive
+          checked: host.streamModeActive
+          onToggled: host.cmdToggleStreamMode(false)
+
+          // Subtle privacy status chips shown directly inside the row when active.
+          Flow {
+            visible: streamModeRow.hasChips
+            width: parent.width
+            spacing: Style.space(4)
+
+            StatusChip {
+              visible: host.cloakedWindowCount > 0
+              text: strings.t("privacy.chipCloaked").arg(Commons.I18n.formatNumber(host.cloakedWindowCount))
+              toneColor: body.foreground
+              filled: false
+              fontSize: Math.max(9, Style.font.caption - 1)
+              padH: Style.space(5)
+              padV: Style.space(1)
+            }
+
+            StatusChip {
+              visible: host.cloakedWindowCount === 0 && host.cloakedRuleCount > 0
+              text: strings.t("privacy.chipRules").arg(Commons.I18n.formatNumber(host.cloakedRuleCount))
+              toneColor: body.dim
+              filled: false
+              fontSize: Math.max(9, Style.font.caption - 1)
+              padH: Style.space(5)
+              padV: Style.space(1)
+            }
+
+            StatusChip {
+              visible: host.dndActive
+              text: strings.t("privacy.chipDnd")
+              toneColor: body.dim
+              filled: false
+              fontSize: Math.max(9, Style.font.caption - 1)
+              padH: Style.space(5)
+              padV: Style.space(1)
+            }
+
+            StatusChip {
+              visible: host.barCloaked
+              text: strings.t("privacy.chipBar")
+              toneColor: body.dim
+              filled: false
+              fontSize: Math.max(9, Style.font.caption - 1)
+              padH: Style.space(5)
+              padV: Style.space(1)
+            }
+
+            StatusChip {
+              visible: host.stayAwakeActive
+              text: strings.t("privacy.chipAwake")
+              toneColor: body.dim
+              filled: false
+              fontSize: Math.max(9, Style.font.caption - 1)
+              padH: Style.space(5)
+              padV: Style.space(1)
+            }
+          }
+        }
+
+        PanelSeparator {
+          width: parent.width
+          foreground: body.foreground
+        }
       }
 
       // ==== 3. Audio (OBS-only — Mic + Desktop locked to identical rails) ====
@@ -1242,7 +1248,7 @@ PanelKeyCatcher {
       Text {
         width: parent.width
         textFormat: Text.PlainText
-        text: strings.t("footer.keys")
+        text: host.streamModeSupported ? strings.t("footer.keys") : strings.t("footer.keysBasic")
         color: body.dim
         font.family: body.fontFamily
         font.pixelSize: Style.font.caption

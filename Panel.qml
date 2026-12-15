@@ -71,8 +71,9 @@ Panel {
   property bool statusNoticeIsError: false
 
   // Mirrored Stream Mode / Privacy state properties.
+  property bool streamModeSupported: false
   property bool streamModeActive: false
-  property string streamModeMode: "auto"
+  property string streamModeMode: "off"
   property bool streamModeAutoActivate: true
   property bool panicActive: false
   property string panicScene: "Be Right Back"
@@ -133,16 +134,24 @@ Panel {
   }
 
   readonly property string barTooltip: {
-    if (!connected) return strings.t("tooltip.offline").arg(privacySummary)
+    if (!connected) {
+      return streamModeSupported
+        ? strings.t("tooltip.offlinePrivacy").arg(privacySummary)
+        : strings.t("tooltip.offline")
+    }
     var sceneText = Store.sanitizePlainText(currentScene || strings.t("status.noScene"), 80)
     var micText = micMuted ? strings.t("audio.muted") : strings.t("audio.live")
     if (streaming || recording) {
       var parts = []
       if (streaming) parts.push(streamReconnecting ? strings.t("status.reconnecting") : strings.t("status.live").arg(streamTimecode))
       if (recording) parts.push(recordPaused ? strings.t("status.paused").arg(recordTimecode) : strings.t("status.rec").arg(recordTimecode))
-      return strings.t("tooltip.active").arg(parts.join(" · ")).arg(sceneText).arg(micText).arg(privacySummary)
+      return streamModeSupported
+        ? strings.t("tooltip.activePrivacy").arg(parts.join(" · ")).arg(sceneText).arg(micText).arg(privacySummary)
+        : strings.t("tooltip.active").arg(parts.join(" · ")).arg(sceneText).arg(micText)
     }
-    return strings.t("tooltip.ready").arg(sceneText).arg(micText).arg(privacySummary)
+    return streamModeSupported
+      ? strings.t("tooltip.readyPrivacy").arg(sceneText).arg(micText).arg(privacySummary)
+      : strings.t("tooltip.ready").arg(sceneText).arg(micText)
   }
 
   implicitWidth: button.implicitWidth
@@ -170,7 +179,7 @@ Panel {
   Connections {
     target: Hyprland
     function onRawEvent(event) {
-      if (root.bridgeEnabled && Store.isLeader(root) && event && event.name === "configreloaded") {
+      if (root.bridgeEnabled && root.streamModeSupported && Store.isLeader(root) && event && event.name === "configreloaded") {
         Store.sendCommand({ cmd: "hypr_reloaded" })
       }
     }
@@ -235,6 +244,7 @@ Panel {
     root.chapterCount = st.chapterCount
     root.lastChapter = st.lastChapter
     root.bridgeError = st.error
+    root.streamModeSupported = st.streamModeSupported
     root.streamModeActive = st.streamModeActive
     root.streamModeMode = st.streamModeMode
     root.streamModeAutoActivate = st.streamModeAutoActivate
@@ -332,10 +342,42 @@ Panel {
     Store.sendCommand(payload)
   }
   function cmdHideLowerThird(notify) { Store.sendCommand({ cmd: "hide_lower_third", notify: Boolean(notify) }) }
-  function cmdToggleStreamMode(notify) { Store.sendCommand({ cmd: "toggle_stream_mode", notify: Boolean(notify) }) }
-  function cmdSetStreamMode(mode, notify) { Store.sendCommand({ cmd: "set_stream_mode", mode: Store.sanitizeStreamMode(mode), notify: Boolean(notify) }) }
-  function cmdTogglePanic(notify) { Store.sendCommand({ cmd: "toggle_panic", notify: Boolean(notify) }) }
-  function cmdToggleWindowCloak(notify) { Store.sendCommand({ cmd: "toggle_window_cloak", notify: Boolean(notify) }) }
+  function cmdToggleStreamMode(notify) {
+    if (!root.streamModeSupported) {
+      var msg = strings.t("error.streamModeUnavailable")
+      showNotice(msg, true)
+      if (notify) sendDesktopNotification(msg)
+      return
+    }
+    Store.sendCommand({ cmd: "toggle_stream_mode", notify: Boolean(notify) })
+  }
+  function cmdSetStreamMode(mode, notify) {
+    if (!root.streamModeSupported) {
+      var msg = strings.t("error.streamModeUnavailable")
+      showNotice(msg, true)
+      if (notify) sendDesktopNotification(msg)
+      return
+    }
+    Store.sendCommand({ cmd: "set_stream_mode", mode: Store.sanitizeStreamMode(mode), notify: Boolean(notify) })
+  }
+  function cmdTogglePanic(notify) {
+    if (!root.streamModeSupported) {
+      var msg = strings.t("error.streamModeUnavailable")
+      showNotice(msg, true)
+      if (notify) sendDesktopNotification(msg)
+      return
+    }
+    Store.sendCommand({ cmd: "toggle_panic", notify: Boolean(notify) })
+  }
+  function cmdToggleWindowCloak(notify) {
+    if (!root.streamModeSupported) {
+      var msg = strings.t("error.streamModeUnavailable")
+      showNotice(msg, true)
+      if (notify) sendDesktopNotification(msg)
+      return
+    }
+    Store.sendCommand({ cmd: "toggle_window_cloak", notify: Boolean(notify) })
+  }
   function cmdRefresh() { Store.sendCommand({ cmd: "refresh", notify: false }) }
 
   function monitorName() {

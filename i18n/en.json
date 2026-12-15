@@ -10,9 +10,12 @@
   "bar.micMuted": "MIC OFF",
   "bar.brb": "BRB",
   "bar.safe": "SAFE",
-  "tooltip.offline": "OBS Studio — Not running\nStream Mode: %1\nClick to open controls",
-  "tooltip.ready": "OBS Studio — Ready\nScene: %1\nOBS Mic: %2\nStream Mode: %3\nClick: panel · Middle-click: OBS mic mute",
-  "tooltip.active": "OBS Studio — %1\nScene: %2\nOBS Mic: %3\nStream Mode: %4\nClick: panel · Middle-click: OBS mic mute",
+  "tooltip.offline": "OBS Studio — Not running\nClick to open controls",
+  "tooltip.offlinePrivacy": "OBS Studio — Not running\nStream Mode: %1\nClick to open controls",
+  "tooltip.ready": "OBS Studio — Ready\nScene: %1\nOBS Mic: %2\nClick: panel · Middle-click: OBS mic mute",
+  "tooltip.readyPrivacy": "OBS Studio — Ready\nScene: %1\nOBS Mic: %2\nStream Mode: %3\nClick: panel · Middle-click: OBS mic mute",
+  "tooltip.active": "OBS Studio — %1\nScene: %2\nOBS Mic: %3\nClick: panel · Middle-click: OBS mic mute",
+  "tooltip.activePrivacy": "OBS Studio — %1\nScene: %2\nOBS Mic: %3\nStream Mode: %4\nClick: panel · Middle-click: OBS mic mute",
   "tooltip.privacyActive": "Active (%1 cloaked)",
   "tooltip.privacyActiveBasic": "Active",
   "tooltip.privacyBrb": "BRB Panic active",
@@ -80,6 +83,7 @@
   "scenes.empty": "No scenes available",
   "action.refresh": "Reconnect / refresh OBS state",
   "footer.keys": "B brb · V privacy · W cloak · M mic · 1-9 scenes · C chapter",
+  "footer.keysBasic": "M mic · D desktop · 1-9 scenes · C chapter · L lower 3rd",
   "notify.title": "OBS Studio",
   "notify.micMuted": "OBS Mic muted (system mic stays active)",
   "notify.micLive": "OBS Mic live",
@@ -101,5 +105,6 @@
   "notify.panicOff": "BRB Panic cleared",
   "notify.windowCloaked": "Focused window cloaked from capture",
   "notify.windowUncloaked": "Focused window visible to capture",
-  "error.offline": "OBS WebSocket unavailable"
+  "error.offline": "OBS WebSocket unavailable",
+  "error.streamModeUnavailable": "Stream Mode engine unavailable"
 }

@@ -31,9 +31,11 @@ var state = {
   chapterCount: 0,
   lastChapter: "",
   error: "",
-  // Stream Mode / Privacy fields (optional & default-safe for older bridges)
+  // Stream Mode / Privacy fields (optional & default-safe for older bridges).
+  // streamModeSupported flips true only when the active bridge emits them.
+  streamModeSupported: false,
   streamModeActive: false,
-  streamModeMode: "auto",
+  streamModeMode: "off",
   streamModeAutoActivate: true,
   panicActive: false,
   panicScene: "Be Right Back",
@@ -142,18 +144,20 @@ function handleLine(raw) {
     state.lastChapter = sanitizePlainText(st.lastChapter || "", 100)
     state.error = sanitizePlainText(st.error || "", 120)
 
-    // Optional Stream Mode / Privacy fields
-    state.streamModeActive = Boolean(st.streamModeActive)
-    state.streamModeMode = sanitizeStreamMode(st.streamModeMode)
-    state.streamModeAutoActivate = st.streamModeAutoActivate === undefined ? true : Boolean(st.streamModeAutoActivate)
-    state.panicActive = Boolean(st.panicActive)
+    // Optional Stream Mode / Privacy fields (enabled only when emitted by bridge)
+    var hasStreamMode = st.streamModeActive !== undefined || st.streamModeMode !== undefined
+    state.streamModeSupported = hasStreamMode
+    state.streamModeActive = hasStreamMode && Boolean(st.streamModeActive)
+    state.streamModeMode = hasStreamMode ? sanitizeStreamMode(st.streamModeMode) : "off"
+    state.streamModeAutoActivate = hasStreamMode && (st.streamModeAutoActivate === undefined ? true : Boolean(st.streamModeAutoActivate))
+    state.panicActive = hasStreamMode && Boolean(st.panicActive)
     state.panicScene = sanitizePlainText(st.panicScene || "Be Right Back", 120) || "Be Right Back"
-    state.cloakedRuleCount = Math.max(0, Math.floor(Number(st.cloakedRuleCount) || 0))
-    state.cloakedWindowCount = Math.max(0, Math.floor(Number(st.cloakedWindowCount) || 0))
-    state.focusedWindowCloaked = Boolean(st.focusedWindowCloaked)
-    state.dndActive = Boolean(st.dndActive)
-    state.stayAwakeActive = Boolean(st.stayAwakeActive)
-    state.barCloaked = Boolean(st.barCloaked)
+    state.cloakedRuleCount = hasStreamMode ? Math.max(0, Math.floor(Number(st.cloakedRuleCount) || 0)) : 0
+    state.cloakedWindowCount = hasStreamMode ? Math.max(0, Math.floor(Number(st.cloakedWindowCount) || 0)) : 0
+    state.focusedWindowCloaked = hasStreamMode && Boolean(st.focusedWindowCloaked)
+    state.dndActive = hasStreamMode && Boolean(st.dndActive)
+    state.stayAwakeActive = hasStreamMode && Boolean(st.stayAwakeActive)
+    state.barCloaked = hasStreamMode && Boolean(st.barCloaked)
     broadcast()
   } else if (msg.type === "action") {
     broadcastAction(msg)
