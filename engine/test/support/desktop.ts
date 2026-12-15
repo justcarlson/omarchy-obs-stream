@@ -69,6 +69,7 @@ const LAYER_ON =
 const WINDOW_ON =
   /^hl\.window_rule\(\{ name = S, match = \{ (class|title|tag) = S \}, no_screen_share = true, enabled = true \}\)$/
 const OFF = /^hl\.(layer_rule|window_rule)\(\{ name = S, enabled = false \}\)$/
+const TAG_DISPATCH = "hl.dispatch(hl.dsp.window.tag({ tag = S, window = S }))"
 
 export interface ActiveRule {
   readonly kind: "layer" | "class" | "title" | "tag"
@@ -93,6 +94,7 @@ export interface DesktopSinkInput {
 export interface DesktopOptions {
   readonly dnd?: boolean
   readonly stayAwake?: boolean
+  readonly barHidden?: boolean
   readonly nightlight?: { readonly enabled: boolean; readonly temperature: number | null }
   readonly sinkInputs?: ReadonlyArray<DesktopSinkInput>
   readonly clients?: ReadonlyArray<DesktopClient>
@@ -104,7 +106,9 @@ export interface DesktopOptions {
 export interface Desktop {
   readonly state: {
     dnd: boolean
+    dismissedNotifications: number
     stayAwake: boolean
+    barHidden: boolean
     /** `identity` while night light is off, else the temperature. */
     nightlight: number | "identity" | null
     sinkInputs: Array<DesktopSinkInput>
@@ -125,7 +129,9 @@ export interface Desktop {
 export const makeDesktop = (options: DesktopOptions = {}): Desktop => {
   const state: Desktop["state"] = {
     dnd: options.dnd ?? false,
+    dismissedNotifications: 0,
     stayAwake: options.stayAwake ?? false,
+    barHidden: options.barHidden ?? false,
     nightlight:
       options.nightlight === undefined || !options.nightlight.enabled ? null : options.nightlight.temperature,
     sinkInputs: (options.sinkInputs ?? []).map((input) => ({ ...input })),
@@ -175,6 +181,19 @@ export const makeDesktop = (options: DesktopOptions = {}): Desktop => {
         changes.push(() => rules.delete(name))
         continue
       }
+      if (lua.skeleton === TAG_DISPATCH) {
+        const tag = lua.strings[0] ?? ""
+        const address = (lua.strings[1] ?? "").replace(/^address:/, "")
+        changes.push(() => {
+          const client = state.clients.find((entry) => entry.address === address)
+          if (client === undefined) return
+          const tagName = tag.slice(1)
+          client.tags = tag.startsWith("+")
+            ? [...new Set([...client.tags, tagName])]
+            : client.tags.filter((entry) => entry !== tagName)
+        })
+        continue
+      }
       return `error: unexpected code: ${lua.skeleton}`
     }
     for (const change of changes) change()
@@ -199,6 +218,17 @@ export const makeDesktop = (options: DesktopOptions = {}): Desktop => {
           if (key === "omarchy-shell notifications isDnd") return Effect.succeed(ok(state.dnd ? "on" : "off"))
           if (key === "omarchy-shell notifications setDnd on") state.dnd = true
           else if (key === "omarchy-shell notifications setDnd off") state.dnd = false
+          else if (key === "omarchy-shell notifications dismissAll") state.dismissedNotifications += 1
+          else return Effect.succeed({ exitCode: 2, stdout: "" })
+          return Effect.succeed(ok())
+        case "omarchy-toggle-enabled":
+          if (key === "omarchy-toggle-enabled bar-off") {
+            return Effect.succeed({ exitCode: state.barHidden ? 0 : 1, stdout: "" })
+          }
+          return Effect.succeed({ exitCode: 1, stdout: "" })
+        case "omarchy-toggle-bar":
+          if (key === "omarchy-toggle-bar on") state.barHidden = true
+          else if (key === "omarchy-toggle-bar off") state.barHidden = false
           else return Effect.succeed({ exitCode: 2, stdout: "" })
           return Effect.succeed(ok())
         case "omarchy-toggle-idle":

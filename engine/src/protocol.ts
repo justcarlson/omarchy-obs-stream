@@ -153,6 +153,8 @@ export const RecoverySnapshot = Schema.Struct({
   dnd: Schema.optionalKey(Schema.Struct({ priorOn: Schema.Boolean })),
   /** Stay-awake was off before Stream Mode turned it on. */
   stayAwake: Schema.optionalKey(Schema.Struct({ priorActive: Schema.Boolean })),
+  /** Top bar was visible before Stream Mode hid it via `omarchy-toggle-bar`. */
+  barHidden: Schema.optionalKey(Schema.Struct({ priorHidden: Schema.Boolean })),
   /** Night light state before Stream Mode switched it off. */
   nightlight: Schema.optionalKey(
     Schema.Struct({ priorEnabled: Schema.Boolean, temperature: Schema.NullOr(Schema.Finite) }),

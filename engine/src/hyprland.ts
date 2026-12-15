@@ -12,26 +12,16 @@ export class HyprlandError extends Schema.TaggedError<HyprlandError, { readonly 
 
 // --- Defaults ---------------------------------------------------------------
 
-const DEFAULT_BAR_LAYERS = ["omarchy-bar", "omarchy-bar-mist"]
-
 const DEFAULT_OVERLAY_LAYERS = [
-  "omarchy-notifications",
+  // Only ephemeral secret-bearing overlays that are unmapped while closed.
+  // Permanently-mapped transparent surfaces (omarchy-notifications, omarchy-dock,
+  // omarchy-bar, omarchy-keyboard-panel-dismiss) must never get no_screen_share
+  // because Hyprland paints their entire bounding box solid black on capture.
   "omarchy-clipboard",
-  "omarchy-menu",
-  "omarchy-reminders",
-  "omarchy-osd",
   "omarchy-polkit",
   "omarchy-fingerprint",
   "omarchy-network-qr",
-  "omarchy-dock",
-  "omarchy-dock-apps",
-  "omarchy-dock-preview",
-  "omarchy-keyboard-panel",
-  "omarchy-keyboard-panel-dismiss",
-  "omarchy-image-selector",
-  "omarchy-emojis",
-  "omasnap",
-  "selection",
+  "omarchy-reminders",
   "omacast",
 ]
 
@@ -104,7 +94,6 @@ const uniqueByName = <T extends { readonly name: string }>(rules: ReadonlyArray<
 export const buildPlan = (config: PrivacyConfig): CloakPlan => {
   const barCloaked = config.cloakBar ?? true
   const namespaces = [
-    ...(barCloaked ? DEFAULT_BAR_LAYERS : []),
     ...(config.disableDefaultLayers === true ? [] : DEFAULT_OVERLAY_LAYERS),
     ...usable(config.extraLayers),
   ]
@@ -165,7 +154,13 @@ export const luaString = (value: string): string => {
   return `${out}"`
 }
 
-const windowPattern = (rule: WindowRule): string => (rule.kind === "tag" ? rule.source : `(?i)${rule.source}`)
+const windowPattern = (rule: WindowRule): string => {
+  if (rule.kind === "tag") return rule.source
+  // Hyprland 0.57+ matches window titles with RE2 FullMatch, so wrap title
+  // regexes with `.*(?:...). *` to match substrings anywhere in the title.
+  if (rule.kind === "title") return `(?i).*(?:${rule.source}).*`
+  return `(?i)${rule.source}`
+}
 
 export const enableChunk = (plan: CloakPlan): string =>
   [
@@ -300,6 +295,7 @@ export class Hyprland extends Context.Service<
           return yield* new HyprlandError({ message: "No focused window" })
         }
         const next = !isTagged(client)
+        const tagLine = `hl.dispatch(hl.dsp.window.tag({ tag = ${luaString(`${next ? "+" : "-"}${TAG_NAME}`)}, window = ${luaString(`address:${address}`)} }))`
         if (next) {
           // Ensure the tag-matching rule is active even if Stream Mode itself is off,
           // so an ad-hoc cloaked window is genuinely hidden from capture right away.
@@ -307,12 +303,11 @@ export class Hyprland extends Context.Service<
             ...s,
             cloakRules: [...new Set([...(s.cloakRules ?? []), TAG_RULE_NAME])],
           }))
-          yield* hyprctl([
-            "eval",
-            `hl.window_rule({ name = ${luaString(TAG_RULE_NAME)}, match = { tag = ${luaString(TAG_NAME)} }, no_screen_share = true, enabled = true })`,
-          ])
+          const ruleLine = `hl.window_rule({ name = ${luaString(TAG_RULE_NAME)}, match = { tag = ${luaString(TAG_NAME)} }, no_screen_share = true, enabled = true })`
+          yield* hyprctl(["eval", `${ruleLine}\n${tagLine}`])
+        } else {
+          yield* hyprctl(["eval", tagLine])
         }
-        yield* hyprctl(["dispatch", "tagwindow", `${next ? "+" : "-"}${TAG_NAME}`, `address:${address}`])
         return next
       })
 

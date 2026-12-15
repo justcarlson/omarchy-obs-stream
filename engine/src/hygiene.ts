@@ -9,6 +9,7 @@ const CHAT_APP_PATTERN = /slack|discord|signal|telegram|element|thunderbird/i
 export interface HygieneReport {
   readonly dndActive: boolean
   readonly stayAwakeActive: boolean
+  readonly barHidden: boolean
   /** One short message per step that failed. Failures never stop other steps. */
   readonly failures: ReadonlyArray<string>
 }
@@ -29,16 +30,17 @@ const SinkInputs = Schema.fromJsonString(
   ),
 )
 
-type SnapshotKey = "dnd" | "stayAwake" | "nightlight"
+type SnapshotKey = "dnd" | "stayAwake" | "barHidden" | "nightlight"
 
 const dropKey =
   (key: SnapshotKey) =>
   (snapshot: RecoverySnapshot): RecoverySnapshot => {
-    const { dnd, stayAwake, nightlight, ...rest } = snapshot
+    const { dnd, stayAwake, barHidden, nightlight, ...rest } = snapshot
     return {
       ...rest,
       ...(key !== "dnd" && dnd !== undefined ? { dnd } : {}),
       ...(key !== "stayAwake" && stayAwake !== undefined ? { stayAwake } : {}),
+      ...(key !== "barHidden" && barHidden !== undefined ? { barHidden } : {}),
       ...(key !== "nightlight" && nightlight !== undefined ? { nightlight } : {}),
     }
   }
@@ -64,6 +66,7 @@ const appNameOf = (properties: Readonly<Record<string, unknown>> | undefined): s
 export interface HygieneOptions {
   readonly dnd: boolean
   readonly stayAwake: boolean
+  readonly hideBar: boolean
   readonly disableNightlight: boolean
   readonly muteChatAudio: boolean
 }
@@ -88,6 +91,9 @@ export class Hygiene extends Context.Service<
         Effect.flatMap(Schema.decodeUnknownEffect(IdleStatus)),
         Effect.map((status) => status.enabled),
       )
+      const probeBarHidden = shell
+        .run("omarchy-toggle-enabled", ["bar-off"])
+        .pipe(Effect.map((result) => result.exitCode === 0))
       const probeNightlight = runOk(shell, "omarchy-toggle-nightlight", ["--status"]).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(NightlightStatus)),
       )
@@ -115,11 +121,33 @@ export class Hygiene extends Context.Service<
         Effect.gen(function* () {
           const ours = yield* hasEntry("dnd")
           if (!ours) {
-            if (yield* probeDnd) return
-            yield* store.modify((s) => ({ ...s, dnd: { priorOn: false } }))
+            const alreadyOn = yield* probeDnd
+            if (!alreadyOn) {
+              yield* store.modify((s) => ({ ...s, dnd: { priorOn: false } }))
+              yield* runOk(shell, "omarchy-shell", ["notifications", "setDnd", "on"]).pipe(
+                Effect.tapError(() => store.modify(dropKey("dnd")).pipe(Effect.ignore)),
+              )
+            }
+          } else {
+            yield* runOk(shell, "omarchy-shell", ["notifications", "setDnd", "on"])
           }
-          yield* runOk(shell, "omarchy-shell", ["notifications", "setDnd", "on"]).pipe(
-            Effect.tapError(() => (ours ? Effect.void : store.modify(dropKey("dnd")).pipe(Effect.ignore))),
+          // Clear any already-visible notification toasts so nothing lingers on stream.
+          yield* runOk(shell, "omarchy-shell", ["notifications", "dismissAll"]).pipe(Effect.ignore)
+        }),
+      )
+
+      const enterBar = step(
+        "bar",
+        Effect.gen(function* () {
+          const ours = yield* hasEntry("barHidden")
+          if (!ours) {
+            if (yield* probeBarHidden) return
+            yield* store.modify((s) => ({ ...s, barHidden: { priorHidden: false } }))
+          }
+          yield* runOk(shell, "omarchy-toggle-bar", ["on"]).pipe(
+            Effect.tapError(() =>
+              ours ? Effect.void : store.modify(dropKey("barHidden")).pipe(Effect.ignore),
+            ),
           )
         }),
       )
@@ -245,6 +273,18 @@ export class Hygiene extends Context.Service<
               )),
             )
           }
+          if (snapshot.barHidden !== undefined) {
+            const bar = snapshot.barHidden
+            failures.push(
+              ...(yield* restoring(
+                "bar",
+                "barHidden",
+                bar.priorHidden
+                  ? Effect.void
+                  : runOk(shell, "omarchy-toggle-bar", ["off"]).pipe(Effect.asVoid),
+              )),
+            )
+          }
           if (snapshot.nightlight !== undefined) {
             const night = snapshot.nightlight
             const restore =
@@ -271,15 +311,17 @@ export class Hygiene extends Context.Service<
         Effect.gen(function* () {
           const dndActive = yield* probeDnd.pipe(Effect.orElseSucceed(() => false))
           const stayAwakeActive = yield* probeStayAwake.pipe(Effect.orElseSucceed(() => false))
-          return { dndActive, stayAwakeActive, failures }
+          const barHidden = yield* probeBarHidden.pipe(Effect.orElseSucceed(() => false))
+          return { dndActive, stayAwakeActive, barHidden, failures }
         })
 
       return Hygiene.of({
-        enter: ({ dnd, stayAwake, disableNightlight, muteChatAudio }) =>
+        enter: ({ dnd, stayAwake, hideBar, disableNightlight, muteChatAudio }) =>
           Effect.gen(function* () {
             const failures = [
               ...(dnd ? yield* enterDnd : []),
               ...(stayAwake ? yield* enterStayAwake : []),
+              ...(hideBar ? yield* enterBar : []),
               ...(disableNightlight ? yield* enterNightlight : []),
               ...(muteChatAudio ? yield* enterChat : []),
             ]

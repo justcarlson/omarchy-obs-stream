@@ -18,7 +18,7 @@ export interface StreamModeReport {
 }
 
 /** The compositor part of a report: what the cloak rules cover. */
-export type CloakReport = Omit<StreamModeReport, "dndActive" | "stayAwakeActive">
+export type CloakReport = Omit<StreamModeReport, "dndActive" | "stayAwakeActive" | "barCloaked">
 
 /**
  * Turns the desktop privacy changes on and off. Calls run one at a time, so a
@@ -83,6 +83,7 @@ export class StreamModeEffects extends Context.Service<
         const hygieneReport = yield* hygiene.enter({
           dnd: config.dnd ?? true,
           stayAwake: config.stayAwake ?? true,
+          hideBar: config.cloakBar ?? true,
           disableNightlight: config.disableNightlight ?? true,
           muteChatAudio: config.muteChatAudio ?? true,
         })
@@ -94,7 +95,7 @@ export class StreamModeEffects extends Context.Service<
           focusedWindowCloaked: windows.focusedWindowCloaked,
           dndActive: hygieneReport.dndActive,
           stayAwakeActive: hygieneReport.stayAwakeActive,
-          barCloaked: cloaked && cloakPlan.barCloaked,
+          barCloaked: hygieneReport.barHidden,
           failures,
         } satisfies StreamModeReport
       })
@@ -118,7 +119,7 @@ export class StreamModeEffects extends Context.Service<
           focusedWindowCloaked: windows.focusedWindowCloaked,
           dndActive: hygieneReport.dndActive,
           stayAwakeActive: hygieneReport.stayAwakeActive,
-          barCloaked: stillCloaked && cloakPlan.barCloaked,
+          barCloaked: hygieneReport.barHidden,
           failures,
         } satisfies StreamModeReport
       })
@@ -149,7 +150,6 @@ export class StreamModeEffects extends Context.Service<
               cloakedRuleCount: cloaked ? ruleCount(cloakPlan) : 0,
               cloakedWindowCount: windows.cloakedWindowCount,
               focusedWindowCloaked: windows.focusedWindowCloaked,
-              barCloaked: cloaked && cloakPlan.barCloaked,
               failures,
             } satisfies CloakReport
           }),

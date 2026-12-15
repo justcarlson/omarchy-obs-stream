@@ -88,9 +88,34 @@ describe("cloak chunk", () => {
     const decoded = lines.map((line) => readLua(line).strings)
     const expected = [
       ...plan.layers.map((rule) => [rule.name, rule.pattern]),
-      ...plan.windows.map((rule) => [rule.name, rule.kind === "tag" ? rule.source : `(?i)${rule.source}`]),
+      ...plan.windows.map((rule) => [
+        rule.name,
+        rule.kind === "tag"
+          ? rule.source
+          : rule.kind === "title"
+            ? `(?i).*(?:${rule.source}).*`
+            : `(?i)${rule.source}`,
+      ]),
     ]
     expect(decoded).toEqual(expected)
+  })
+
+  it("never cloaks permanently-mapped transparent shell layers that black out capture", () => {
+    const defaultPlan = buildPlan({})
+    const patterns = defaultPlan.layers.map((rule) => rule.pattern)
+    for (const forbidden of [
+      "omarchy-notifications",
+      "omarchy-dock",
+      "omarchy-bar",
+      "omarchy-bar-mist",
+      "omarchy-keyboard-panel",
+      "omarchy-keyboard-panel-dismiss",
+    ]) {
+      expect(
+        patterns.some((pattern) => pattern.includes(forbidden)),
+        forbidden,
+      ).toBe(false)
+    }
   })
 
   it("never lets a hostile pattern name a rule it did not create", () => {
