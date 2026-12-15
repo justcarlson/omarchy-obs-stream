@@ -14,6 +14,7 @@ export const emptySnapshot = (createdAt: string): RecoverySnapshot => ({ version
 export const isSettled = (snapshot: RecoverySnapshot): boolean =>
   snapshot.dnd === undefined &&
   snapshot.stayAwake === undefined &&
+  snapshot.barHidden === undefined &&
   snapshot.nightlight === undefined &&
   (snapshot.mutedSinkInputs ?? []).length === 0 &&
   (snapshot.cloakRules ?? []).length === 0

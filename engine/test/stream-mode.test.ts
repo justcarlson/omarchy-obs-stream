@@ -145,14 +145,18 @@ describe("automatic Stream Mode", () => {
 
   live("keeps Do Not Disturb on when the user had it on before", () =>
     Effect.gen(function* () {
-      const env = yield* makeEnv({ desktop: { dnd: true, stayAwake: true } })
+      const env = yield* makeEnv({ desktop: { dnd: true, stayAwake: true, barHidden: false } })
       const engine = yield* startConnected(env)
       env.obs.setStreaming(true)
       yield* waitActive(engine, true)
+      expect(env.desktop.state.barHidden).toBe(true)
       env.obs.setStreaming(false)
       yield* waitActive(engine, false)
       expect(env.desktop.state.dnd).toBe(true)
       expect(env.desktop.state.stayAwake).toBe(true)
+      // barHidden was the only hygiene entry in the snapshot and must still restore cleanly.
+      expect(env.desktop.state.barHidden).toBe(false)
+      expect(yield* snapshot(env)).toBeUndefined()
     }),
   )
 
