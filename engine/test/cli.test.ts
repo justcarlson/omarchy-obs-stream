@@ -31,6 +31,7 @@ describe("parseArgs", () => {
     ])
     expect(args).toEqual({
       command: "watch",
+      error: undefined,
       micInput: "Mic/Aux",
       desktopInput: "Desktop Audio",
       lowerThirdSource: "Banner",
@@ -41,6 +42,7 @@ describe("parseArgs", () => {
   it("falls back to the defaults", () => {
     expect(parseArgs(["--watch"])).toEqual({
       command: "watch",
+      error: undefined,
       micInput: undefined,
       desktopInput: undefined,
       lowerThirdSource: "Lower Third",
@@ -48,14 +50,39 @@ describe("parseArgs", () => {
     })
   })
 
-  it("ignores unknown flags and empty values", () => {
-    const args = parseArgs(["--status", "--nope", "--panic-scene=", "--mic-input", "   "])
+  it("supports --help and -h without a mode flag", () => {
+    expect(parseArgs(["--help"]).command).toBe("help")
+    expect(parseArgs(["-h"]).command).toBe("help")
+  })
+
+  it("accepts explicit empty values and whitespace as unset", () => {
+    const args = parseArgs(["--status", "--panic-scene=", "--mic-input", "   "])
     expect(args.command).toBe("status")
+    expect(args.error).toBeUndefined()
     expect(args.panicScene).toBeUndefined()
     expect(args.micInput).toBeUndefined()
   })
 
-  it("ignores a value flag with nothing after it", () => {
-    expect(parseArgs(["--watch", "--panic-scene"]).panicScene).toBeUndefined()
+  it("rejects unknown flags, conflicts, dangling flags, and flag-like values", () => {
+    expect(parseArgs(["--status", "--nope"])).toMatchObject({
+      command: "usage",
+      error: "Unknown argument: --nope",
+    })
+    expect(parseArgs(["--status", "--watch"])).toMatchObject({
+      command: "usage",
+      error: "Choose either --watch or --status, not both",
+    })
+    expect(parseArgs(["--watch", "--panic-scene"])).toMatchObject({
+      command: "usage",
+      error: "Missing value for --panic-scene",
+    })
+    expect(parseArgs(["--mic-input", "--watch"])).toMatchObject({
+      command: "usage",
+      error: "Missing value for --mic-input",
+    })
+    expect(parseArgs(["--watch=false"])).toMatchObject({
+      command: "usage",
+      error: "Unknown argument: --watch=false",
+    })
   })
 })

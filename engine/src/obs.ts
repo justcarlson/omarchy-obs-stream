@@ -82,6 +82,8 @@ export interface ObsOptions {
   readonly lowerThirdSource: string
   /** Wait before retrying OBS after a failed connect or disconnect. Defaults to 5000 ms. */
   readonly reconnectDelayMs?: number | undefined
+  /** Automatically schedule reconnect timers after disconnect. Defaults to true. */
+  readonly autoReconnect?: boolean | undefined
 }
 
 export interface PanicResult {
@@ -143,6 +145,7 @@ export const ObsMachineContext = Schema.Struct({
   generation: Schema.Finite,
   connectSeq: Schema.Finite,
   reconnectDelayMs: Schema.Finite,
+  autoReconnect: Schema.Boolean,
   lowerThirdGen: Schema.Finite,
   pendingHide: Schema.NullOr(PendingHide),
   hideInflightGen: Schema.NullOr(Schema.Finite),
@@ -155,6 +158,7 @@ export type ObsMachineContext = typeof ObsMachineContext.Type
 
 export const ObsMachineInput = Schema.Struct({
   reconnectDelayMs: Schema.Finite,
+  autoReconnect: Schema.optionalKey(Schema.Boolean),
 })
 export type ObsMachineInput = typeof ObsMachineInput.Type
 
@@ -166,6 +170,7 @@ export type ConnectOutcome = typeof ConnectOutcome.Type
 
 const SyncOutcome = Schema.Struct({
   pendingHideStillVisible: Schema.Boolean,
+  toggleStateKnown: Schema.Boolean,
 })
 export type SyncOutcome = typeof SyncOutcome.Type
 
@@ -267,6 +272,7 @@ export const obsLifecycleSetup = setupEffect({
     generation: 0,
     connectSeq: 0,
     reconnectDelayMs: input.reconnectDelayMs,
+    autoReconnect: input.autoReconnect ?? true,
     lowerThirdGen: 0,
     pendingHide: null,
     hideInflightGen: null,
@@ -277,11 +283,23 @@ export const obsLifecycleSetup = setupEffect({
   }),
   initial: "disconnected",
   states: {
+    idle: {
+      on: {
+        CONNECT: { target: "connecting" },
+        PANEL_OPEN_CHANGED: ({ context, event }) => ({
+          context: { ...context, panelOpen: event.open },
+        }),
+        HIDE_CONFIRMED: ({ context, event }) =>
+          isCurrentHideGen(context.pendingHide, event.gen)
+            ? { context: { ...context, pendingHide: null, hideInflightGen: null, showInflight: false } }
+            : undefined,
+        SHUTDOWN: { target: "stopped" },
+      },
+    },
     disconnected: {
+      always: ({ context }) => (!context.autoReconnect ? { target: "idle" } : undefined),
       after: {
-        reconnectDelay: {
-          target: "connecting",
-        },
+        reconnectDelay: ({ context }) => (context.autoReconnect ? { target: "connecting" } : undefined),
       },
       on: {
         CONNECT: { target: "connecting" },
@@ -378,7 +396,7 @@ export const obsLifecycleSetup = setupEffect({
               pendingHide: nextPending,
               hideInflightGen: null,
               showInflight: false,
-              toggleUnknown: false,
+              toggleUnknown: event.output.toggleStateKnown ? false : context.toggleUnknown,
               lastError: "",
             },
           }
@@ -503,6 +521,7 @@ export const obsLifecycleSetup = setupEffect({
           return {
             context: {
               ...context,
+              showInflight: false,
               hideInflightGen: null,
               pendingHide: { ...context.pendingHide, retryAt: event.retryAt },
             },
@@ -714,6 +733,7 @@ export class Obs extends Context.Service<
   {
     readonly state: Effect.Effect<ObsState>
     readonly changes: Stream.Stream<ObsState>
+    readonly subscribe: Effect.Effect<Stream.Stream<ObsState>, never, Scope.Scope>
     readonly start: Effect.Effect<void>
     readonly maintain: Effect.Effect<never>
     readonly command: (cmd: InboundCommand) => Effect.Effect<Option.Option<ActionResult>>
@@ -753,6 +773,7 @@ export class Obs extends Context.Service<
         const configuredDesktop = cleanStr(options.desktopInput ?? "", 120)
         const lowerThirdSource = options.lowerThirdSource
         const reconnectDelayMs = options.reconnectDelayMs ?? DEFAULT_RECONNECT_MS
+        const autoReconnect = options.autoReconnect ?? true
 
         const set = (patch: Partial<ObsState>) => {
           state = { ...state, ...patch }
@@ -860,13 +881,36 @@ export class Obs extends Context.Service<
           set({ currentScene: current, scenes })
         }
 
-        const isSceneItemEnabled = (sceneName: string, itemId: number): Effect.Effect<boolean> =>
+        type SceneItemLookup =
+          | { readonly _tag: "Enabled" }
+          | { readonly _tag: "Disabled" }
+          | { readonly _tag: "Missing" }
+
+        const lookupSceneItem = (
+          sceneName: string,
+          itemId: number,
+        ): Effect.Effect<SceneItemLookup, ObsError> =>
           request("GetSceneItemList", { sceneName }).pipe(
-            Effect.map((data) => {
+            Effect.map((data): SceneItemLookup => {
               const items = Option.getOrUndefined(decodeSceneItems(data))?.sceneItems ?? []
-              const item = items.find((entry) => entry.sceneItemId === itemId)
-              return item?.sceneItemEnabled === true
+              const item = items.find(
+                (entry) => entry.sceneItemId === itemId && entry.sourceName === lowerThirdSource,
+              )
+              if (item === undefined) return { _tag: "Missing" }
+              return item.sceneItemEnabled === true ? { _tag: "Enabled" } : { _tag: "Disabled" }
             }),
+          )
+
+        const isSceneItemEnabled = (sceneName: string, itemId: number): Effect.Effect<boolean> =>
+          lookupSceneItem(sceneName, itemId).pipe(
+            Effect.map((item) =>
+              Match.value(item).pipe(
+                Match.tag("Enabled", () => true),
+                Match.tag("Disabled", () => false),
+                Match.tag("Missing", () => false),
+                Match.exhaustive,
+              ),
+            ),
             Effect.orElseSucceed(() => true),
           )
 
@@ -901,10 +945,8 @@ export class Obs extends Context.Service<
         }).pipe(Effect.ignore)
 
         const syncOutputStatus = Effect.gen(function* () {
-          const stream = Option.getOrElse(
-            decodeOutputStatus(yield* request("GetStreamStatus")),
-            () => noOutput,
-          )
+          const streamRaw = Option.getOrUndefined(decodeOutputStatus(yield* request("GetStreamStatus")))
+          const stream = streamRaw ?? noOutput
           set({
             streaming: stream.outputActive === true,
             streamReconnecting: stream.outputReconnecting === true,
@@ -912,10 +954,8 @@ export class Obs extends Context.Service<
             streamSkippedFrames: Math.trunc(stream.outputSkippedFrames ?? 0),
             streamCongestion: Math.round((stream.outputCongestion ?? 0) * 1000) / 1000,
           })
-          const record = Option.getOrElse(
-            decodeOutputStatus(yield* request("GetRecordStatus")),
-            () => noOutput,
-          )
+          const recordRaw = Option.getOrUndefined(decodeOutputStatus(yield* request("GetRecordStatus")))
+          const record = recordRaw ?? noOutput
           const wasRecording = state.recording
           set({
             recording: record.outputActive === true,
@@ -923,6 +963,11 @@ export class Obs extends Context.Service<
             recordTimecode: compactTimecode(record.outputTimecode),
           })
           if (wasRecording && !state.recording) set({ chapterCount: 0, lastChapter: "" })
+          return (
+            streamRaw?.outputActive !== undefined &&
+            recordRaw?.outputActive !== undefined &&
+            recordRaw.outputPaused !== undefined
+          )
         })
 
         const resolveAudioInputs = Effect.gen(function* () {
@@ -956,31 +1001,34 @@ export class Obs extends Context.Service<
         /** Guard anchor: sync-toggle-guard (re-reads authoritative toggle state from OBS on sync). */
         const syncFullState = Effect.gen(function* () {
           parseScenes(yield* request("GetSceneList"))
-          yield* syncOutputStatus
+          const outputsSynced = yield* syncOutputStatus
           yield* resolveAudioInputs
 
           const mic = yield* request("GetInputMute", { inputName: micInput }).pipe(Effect.option)
-          if (Option.isSome(mic)) {
-            set({
-              micAvailable: true,
-              micMuted: Option.getOrUndefined(decodeMute(mic.value))?.inputMuted === true,
-            })
-          } else {
+          const micMuted = Option.isSome(mic)
+            ? Option.getOrUndefined(decodeMute(mic.value))?.inputMuted
+            : undefined
+          const micSynced = micMuted !== undefined
+          if (micSynced) {
+            set({ micAvailable: true, micMuted })
+          } else if (Option.isNone(mic)) {
             set({ micAvailable: false })
           }
           const desktop = yield* request("GetInputMute", { inputName: desktopInput }).pipe(Effect.option)
-          if (Option.isSome(desktop)) {
-            set({
-              desktopAvailable: true,
-              desktopMuted: Option.getOrUndefined(decodeMute(desktop.value))?.inputMuted === true,
-            })
-          } else {
+          const desktopMuted = Option.isSome(desktop)
+            ? Option.getOrUndefined(decodeMute(desktop.value))?.inputMuted
+            : undefined
+          const desktopSynced = desktopMuted !== undefined
+          if (desktopSynced) {
+            set({ desktopAvailable: true, desktopMuted })
+          } else if (Option.isNone(desktop)) {
             set({ desktopAvailable: false })
           }
 
           yield* syncLowerThirdForScene(state.currentScene)
           yield* syncLowerThirdSettings
           lastStatusPoll = yield* Clock.currentTimeMillis
+          return { toggleStateKnown: outputsSynced && micSynced && desktopSynced }
         })
 
         const offerEvent = (eventGeneration: number, body: unknown) => {
@@ -1135,7 +1183,7 @@ export class Obs extends Context.Service<
                   return yield* new ObsSocketError({ message: "OBS not connected" })
                 }
                 set({ connected: true, error: "" })
-                yield* syncFullState
+                const { toggleStateKnown } = yield* syncFullState
                 let pendingHideStillVisible = false
                 if (pendingHide !== null) {
                   pendingHideStillVisible =
@@ -1143,7 +1191,7 @@ export class Obs extends Context.Service<
                       ? state.lowerThirdVisible
                       : yield* isSceneItemEnabled(pendingHide.scene, pendingHide.itemId)
                 }
-                return { pendingHideStillVisible }
+                return { pendingHideStillVisible, toggleStateKnown }
               }),
             ),
           onDisconnected: (error) => closeConnection(error),
@@ -1155,13 +1203,51 @@ export class Obs extends Context.Service<
                   if (conn === undefined || conn.generation !== targetGeneration) {
                     return
                   }
+                  const snapshot = actorRef.getSnapshot()
+                  if (
+                    !snapshot.matches("connected") ||
+                    snapshot.context.showInflight ||
+                    !isCurrentHideGen(snapshot.context.pendingHide, pending.gen) ||
+                    snapshot.context.pendingHide.scene !== pending.scene ||
+                    snapshot.context.pendingHide.itemId !== pending.itemId
+                  ) {
+                    return
+                  }
+                  const item = yield* Effect.result(lookupSceneItem(pending.scene, pending.itemId))
+                  if (Result.isFailure(item)) {
+                    if (Predicate.isTagged(item.failure, "ObsSocketError")) {
+                      yield* notifyActorDisconnect(targetGeneration, "")
+                      return
+                    }
+                    const now = yield* Clock.currentTimeMillis
+                    yield* send(actorRef, {
+                      type: "HIDE_FAILED",
+                      gen: pending.gen,
+                      retryAt: now + HIDE_RETRY_MS,
+                    })
+                    return
+                  }
+                  const stillEnabled = Match.value(item.success).pipe(
+                    Match.tag("Enabled", () => true),
+                    Match.tag("Disabled", () => false),
+                    Match.tag("Missing", () => false),
+                    Match.exhaustive,
+                  )
+                  if (!stillEnabled) {
+                    yield* send(actorRef, { type: "HIDE_CONFIRMED", gen: pending.gen })
+                    if (pending.scene === state.currentScene && lowerThirdItemId === pending.itemId) {
+                      set({ lowerThirdVisible: false })
+                      publish()
+                    }
+                    return
+                  }
                   const hidden = yield* Effect.result(
                     setLowerThirdEnabled(pending.scene, pending.itemId, false),
                   )
                   // Guard anchor: clear-before-hide-guard (clear obligation only after OBS confirms hide).
                   if (Result.isSuccess(hidden)) {
                     yield* send(actorRef, { type: "HIDE_CONFIRMED", gen: pending.gen })
-                    if (pending.scene === state.currentScene) {
+                    if (pending.scene === state.currentScene && lowerThirdItemId === pending.itemId) {
                       set({ lowerThirdVisible: false })
                       publish()
                     }
@@ -1183,7 +1269,7 @@ export class Obs extends Context.Service<
         })
 
         actorRef = yield* createEffectActor(obsLifecycleSetup, {
-          input: { reconnectDelayMs },
+          input: { reconnectDelayMs, autoReconnect },
         }).pipe(Effect.provideService(ObsTransport, transport))
 
         const ensureConnected = Effect.gen(function* () {
@@ -1454,7 +1540,18 @@ export class Obs extends Context.Service<
                   }).pipe(Effect.ignore)
 
                   if (state.lowerThirdVisible) {
-                    yield* setLowerThirdEnabled(scene, itemId, false)
+                    const preHidden = yield* Effect.result(setLowerThirdEnabled(scene, itemId, false))
+                    if (Result.isFailure(preHidden)) {
+                      if (Predicate.isTagged(preHidden.failure, "ObsRequestError")) {
+                        const now = yield* Clock.currentTimeMillis
+                        yield* sendAndAwait(actorRef, {
+                          type: "HIDE_FAILED",
+                          gen: nextGen,
+                          retryAt: now + HIDE_RETRY_MS,
+                        }).pipe(Effect.ignore)
+                      }
+                      return yield* preHidden.failure
+                    }
                     yield* Effect.sleep("120 millis")
                   }
 
@@ -1462,7 +1559,18 @@ export class Obs extends Context.Service<
                   if (Result.isFailure(shown)) {
                     if (Predicate.isTagged(shown.failure, "ObsRequestError")) {
                       const stillVisible = yield* isSceneItemEnabled(scene, itemId)
-                      if (!stillVisible) yield* send(actorRef, { type: "SHOW_ABORTED", gen: nextGen })
+                      if (!stillVisible) {
+                        yield* sendAndAwait(actorRef, { type: "SHOW_ABORTED", gen: nextGen }).pipe(
+                          Effect.ignore,
+                        )
+                      } else {
+                        const now = yield* Clock.currentTimeMillis
+                        yield* sendAndAwait(actorRef, {
+                          type: "HIDE_FAILED",
+                          gen: nextGen,
+                          retryAt: now + HIDE_RETRY_MS,
+                        }).pipe(Effect.ignore)
+                      }
                     }
                     return yield* shown.failure
                   }
@@ -1485,12 +1593,15 @@ export class Obs extends Context.Service<
                   const pending = actorRef.getSnapshot().context.pendingHide
                   const targetScene = lowerThirdItemId !== undefined ? scene : pending?.scene
                   const targetItemId = lowerThirdItemId ?? pending?.itemId
-                  if (targetScene !== undefined && targetItemId !== undefined) {
-                    const hidden = yield* Effect.result(
-                      setLowerThirdEnabled(targetScene, targetItemId, false),
-                    )
-                    if (Result.isFailure(hidden)) {
-                      if (Predicate.isTagged(hidden.failure, "ObsRequestError") && pending !== null) {
+                  const matchesPending =
+                    pending !== null &&
+                    targetScene !== undefined &&
+                    targetItemId !== undefined &&
+                    pending.scene === targetScene &&
+                    pending.itemId === targetItemId
+                  const recordHideFailure = (err: ObsError) =>
+                    Effect.gen(function* () {
+                      if (Predicate.isTagged(err, "ObsRequestError") && matchesPending) {
                         const now = yield* Clock.currentTimeMillis
                         yield* send(actorRef, {
                           type: "HIDE_FAILED",
@@ -1498,11 +1609,35 @@ export class Obs extends Context.Service<
                           retryAt: now + HIDE_RETRY_MS,
                         })
                       }
-                      return yield* hidden.failure
+                    })
+                  if (targetScene !== undefined && targetItemId !== undefined) {
+                    const item = yield* Effect.result(lookupSceneItem(targetScene, targetItemId))
+                    if (Result.isFailure(item)) {
+                      yield* recordHideFailure(item.failure)
+                      return yield* item.failure
+                    }
+                    const isEnabled = Match.value(item.success).pipe(
+                      Match.tag("Enabled", () => true),
+                      Match.tag("Disabled", () => false),
+                      Match.tag("Missing", () => false),
+                      Match.exhaustive,
+                    )
+                    if (isEnabled) {
+                      const hidden = yield* Effect.result(
+                        setLowerThirdEnabled(targetScene, targetItemId, false),
+                      )
+                      if (Result.isFailure(hidden)) {
+                        yield* recordHideFailure(hidden.failure)
+                        return yield* hidden.failure
+                      }
                     }
                   }
-                  if (pending !== null) yield* send(actorRef, { type: "HIDE_CONFIRMED", gen: pending.gen })
-                  set({ lowerThirdVisible: false })
+                  if (matchesPending) {
+                    yield* sendAndAwait(actorRef, { type: "HIDE_CONFIRMED", gen: pending.gen }).pipe(
+                      Effect.ignore,
+                    )
+                  }
+                  if (targetScene === undefined || targetScene === scene) set({ lowerThirdVisible: false })
                   publish()
                   return Option.some<Done>({ message: "hidden", data: { visible: false } })
                 }),
@@ -1545,6 +1680,9 @@ export class Obs extends Context.Service<
                         const activeGen = conn?.generation
                         if (activeGen !== undefined) yield* notifyActorDisconnect(activeGen, "")
                       } else {
+                        if (synced.success.toggleStateKnown) {
+                          yield* send(actorRef, { type: "TOGGLE_CONFIRMED" })
+                        }
                         publish()
                       }
                     }),
@@ -1572,6 +1710,9 @@ export class Obs extends Context.Service<
                       yield* notifyActorDisconnect(activeGen, synced.failure.message)
                     }
                     return Option.some(failure(action, notify, synced.failure.message))
+                  }
+                  if (synced.success.toggleStateKnown) {
+                    yield* send(actorRef, { type: "TOGGLE_CONFIRMED" })
                   }
                   publish()
                   return Option.some(toActionResult(action, false, { message: "Refreshed" }))
@@ -1791,7 +1932,15 @@ export class Obs extends Context.Service<
         return Obs.of({
           state: Effect.sync(() => state),
           changes: Stream.fromPubSub(pubsub),
-          start: ensureConnected.pipe(Effect.asVoid),
+          subscribe: Effect.map(PubSub.subscribe(pubsub), (sub) => Stream.fromSubscription(sub)),
+          start: ensureConnected.pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (lastPublished === "") publish()
+              }),
+            ),
+            Effect.asVoid,
+          ),
           maintain,
           command,
           panicEngage,

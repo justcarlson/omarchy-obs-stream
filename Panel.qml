@@ -188,8 +188,9 @@ Panel {
   function startBridge() {
     if (!bridgeEnabled) return
     if (!bridgeProc.running) {
-      // Prefer the Effect stream-mode engine binary when present; fall back
-      // cleanly to the self-contained OBS-only Node ESM bundle.
+      // Run bin/obs-stream-bridge (which delegates to bin/obs-bridge.mjs when
+      // node_modules and obs-stream-engine are absent), or fall back directly
+      // to the self-contained OBS-only Node ESM bundle.
       var argv = [
         "sh", "-c",
         'bin="$1"; mjs="$2"; panic="$3"; shift 3; if [ -x "$bin" ]; then if [ -n "$panic" ]; then exec "$bin" "$@" --panic-scene "$panic"; else exec "$bin" "$@"; fi; else exec "$mjs" "$@"; fi',

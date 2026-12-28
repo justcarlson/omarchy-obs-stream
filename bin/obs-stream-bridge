@@ -2,7 +2,9 @@
 # Launcher for the OBS Stream Controls engine.
 #
 # Prefers a compiled `obs-stream-engine` next to this script. Otherwise it runs
-# the TypeScript source with Node >= 24.22. Arguments pass through unchanged:
+# the TypeScript source when `node_modules/@effect/platform-node` is installed,
+# or falls back to the standalone `bin/obs-bridge.mjs` bundle. Arguments pass
+# through unchanged:
 #   obs-stream-bridge --watch [--mic-input X] [--desktop-input Y]
 #                     [--lower-third-source Z] [--panic-scene W]
 #   obs-stream-bridge --status
@@ -39,4 +41,13 @@ if [ -z "$NODE" ]; then
   exit 127
 fi
 
-exec "$NODE" "$PLUGIN_DIR/engine/src/main.ts" "$@"
+if [ -d "$PLUGIN_DIR/node_modules/@effect/platform-node" ]; then
+  exec "$NODE" "$PLUGIN_DIR/engine/src/main.ts" "$@"
+fi
+
+if [ -x "$BIN_DIR/obs-bridge.mjs" ]; then
+  exec "$NODE" "$BIN_DIR/obs-bridge.mjs" "$@"
+fi
+
+echo "obs-stream-bridge: missing node_modules/@effect/platform-node and bin/obs-bridge.mjs." >&2
+exit 127

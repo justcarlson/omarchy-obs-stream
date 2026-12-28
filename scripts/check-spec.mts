@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Schema } from "effect"
 
 const SpecLockSchema = Schema.Struct({
-  safety: Schema.Array(Schema.Struct({ config: Schema.String, min_states: Schema.Finite })),
-  liveness: Schema.Array(Schema.Struct({ config: Schema.String })),
-  weaker: Schema.Array(Schema.Struct({ config: Schema.String, expected_invariant: Schema.String })),
+  safety: Schema.NonEmptyArray(Schema.Struct({ config: Schema.String, min_states: Schema.Finite })),
+  liveness: Schema.NonEmptyArray(Schema.Struct({ config: Schema.String })),
+  weaker: Schema.NonEmptyArray(Schema.Struct({ config: Schema.String, expected_invariant: Schema.String })),
+  flips: Schema.NonEmptyArray(
+    Schema.Struct({ name: Schema.String, invariant: Schema.String, spec: Schema.String }),
+  ),
 })
 const decodeSpecLock = Schema.decodeUnknownSync(Schema.fromJsonString(SpecLockSchema))
 
@@ -126,7 +129,6 @@ const countOccurrences = (text: string, needle: string): number => {
   return count
 }
 
-const specSource = readFileSync(SPEC_PATH, "utf8")
 const lock = decodeSpecLock(readFileSync(join(ROOT, "spec-lock.json"), "utf8"))
 
 const safetyResults = lock.safety.map((entry) => {
@@ -200,19 +202,55 @@ const FLIPS: ReadonlyArray<FlipSpec> = [
   },
 ]
 
-const flipResults = FLIPS.map((flip) => {
+const FLIPS_BY_NAME = new Map<string, FlipSpec>(FLIPS.map((flip) => [flip.name, flip]))
+const seenFlipNames = new Set<string>()
+const flipResults = lock.flips.map((entry) => {
+  const duplicate = seenFlipNames.has(entry.name)
+  seenFlipNames.add(entry.name)
+  if (duplicate) {
+    return {
+      name: entry.name,
+      status: "not-checked" as const,
+      expected_invariant: entry.invariant,
+      guard_occurrences: 0,
+      trace_len: 0,
+      reason: `Duplicate flip entry in spec-lock.json: ${entry.name}`,
+    }
+  }
+  const flip = FLIPS_BY_NAME.get(entry.name)
+  if (flip === undefined) {
+    return {
+      name: entry.name,
+      status: "not-checked" as const,
+      expected_invariant: entry.invariant,
+      guard_occurrences: 0,
+      trace_len: 0,
+      reason: `Unknown flip in spec-lock.json: ${entry.name}`,
+    }
+  }
+  if (flip.invariant !== entry.invariant) {
+    return {
+      name: entry.name,
+      status: "not-checked" as const,
+      expected_invariant: entry.invariant,
+      guard_occurrences: 0,
+      trace_len: 0,
+      reason: `Invariant mismatch for ${entry.name}: lock=${entry.invariant}, expected=${flip.invariant}`,
+    }
+  }
+  const specSource = readFileSync(join(ROOT, entry.spec), "utf8")
   const occurrences = countOccurrences(specSource, flip.find)
   if (occurrences !== 1) {
     return {
-      name: flip.name,
+      name: entry.name,
       status: "not-checked" as const,
-      expected_invariant: flip.invariant,
+      expected_invariant: entry.invariant,
       guard_occurrences: occurrences,
       trace_len: 0,
       reason: `Expected guard occurrence 1, got ${String(occurrences)}`,
     }
   }
-  const tmpDir = mkdtempSync(join(tmpdir(), `tla-flip-${flip.name}-`))
+  const tmpDir = mkdtempSync(join(tmpdir(), `tla-flip-${entry.name}-`))
   const tmpSpec = join(tmpDir, "ObsBridgeTimer.tla")
   const tmpCfg = join(tmpDir, "flip.cfg")
   writeFileSync(tmpSpec, specSource.replace(flip.find, flip.replace))
@@ -227,16 +265,16 @@ const flipResults = FLIPS.map((flip) => {
       "  ClearBeforeHide = FALSE",
       "CHECK_DEADLOCK FALSE",
       "INVARIANTS",
-      `  ${flip.invariant}`,
+      `  ${entry.invariant}`,
       "",
     ].join("\n"),
   )
   const res = runTla(tmpSpec, tmpCfg)
   rmSync(tmpDir, { recursive: true, force: true })
   return {
-    name: flip.name,
+    name: entry.name,
     status: res.status,
-    expected_invariant: flip.invariant,
+    expected_invariant: entry.invariant,
     ...(res.violatedInvariant ? { violated_invariant: res.violatedInvariant } : {}),
     guard_occurrences: occurrences,
     trace_len: res.traceLen,
@@ -251,12 +289,17 @@ const report = {
   flips: flipResults,
 }
 
+mkdirSync(dirname(REPORT_PATH), { recursive: true })
 writeFileSync(REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`)
 process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)
 
 const ok =
   safetyResults.every(
-    (item) => item.status === "checked" && item.queue_empty && item.distinct_states >= item.min_states,
+    (item) =>
+      item.status === "checked" &&
+      item.queue_empty &&
+      item.min_states >= 1 &&
+      item.distinct_states >= item.min_states,
   ) &&
   livenessResults.every((item) => item.status === "checked" && item.queue_empty) &&
   weakerResults.every(
@@ -265,6 +308,7 @@ const ok =
       item.violated_invariant === item.expected_invariant &&
       item.trace_len >= 1,
   ) &&
+  flipResults.length === FLIPS.length &&
   flipResults.every(
     (item) =>
       item.status === "counterexample" &&

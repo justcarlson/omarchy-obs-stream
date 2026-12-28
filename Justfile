@@ -34,7 +34,7 @@ spec:
 # Build self-contained bin/obs-bridge.mjs bundle via Rolldown and smoke-test it offline.
 build:
     pnpm run build
-    (cd / && env -i PATH="$PATH" HOME=/nonexistent OBS_WS_CONFIG=/nonexistent "$PWD/bin/obs-bridge.mjs" --status | grep -q '"connected": false')
+    bin="$PWD/bin/obs-bridge.mjs" && (cd / && env -i PATH="$PATH" HOME=/nonexistent OBS_WS_CONFIG=/nonexistent "$bin" --status | grep -q '"connected": false')
 
 # Verify committed bin/obs-bridge.mjs matches source cleanly.
 build-check:

@@ -166,14 +166,10 @@ describe("bin/obs-bridge.mjs parity (port of tests/test_bridge.py)", () => {
         expect(initState?.["streamModeActive"]).toBeUndefined()
         expect(initState?.["streamModeMode"]).toBeUndefined()
 
-        // 1. OBS-only mic mute toggle (auto-detected Mic/Aux)
+        // 1. OBS-only mic mute toggle (auto-detected Mic/Aux) — next state MUST reflect toggle (no duplicate startup state)
         const mark1 = bridge.messages.length
         yield* bridge.send({ cmd: "toggle_mic", notify: true })
-        const st1 = yield* bridge.waitFor(
-          "mic muted state",
-          (m) => m.type === "state" && m.state?.["micMuted"] === true,
-          mark1,
-        )
+        const st1 = yield* bridge.waitFor("mic muted state", (m) => m.type === "state", mark1)
         const act1 = yield* bridge.waitFor(
           "toggle_mic action",
           (m) => m.type === "action" && m.action === "toggle_mic",
@@ -287,6 +283,68 @@ describe("bin/obs-bridge.mjs parity (port of tests/test_bridge.py)", () => {
         expect(decoded["streamModeActive"]).toBeUndefined()
       }),
     ),
+  )
+
+  it.live("rejects invalid/conflicting/dangling flags and handles --help without executing stdin", () =>
+    Effect.gen(function* () {
+      const srv = yield* mockObs({ micName: "Mic/Aux" })
+      const dir = yield* Effect.acquireRelease(
+        Effect.sync(() => mkdtempSync(join(tmpdir(), "obs-bridge-cli-"))),
+        (path) => Effect.sync(() => rmSync(path, { recursive: true, force: true })),
+      )
+      const cfgPath = join(dir, "config.json")
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          server_enabled: true,
+          server_port: srv.port,
+          server_password: SECRET_PASSWORD,
+          auth_required: true,
+        }),
+      )
+      const runCli = (args: ReadonlyArray<string>) =>
+        Effect.callback<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }>(
+          (resume) => {
+            const proc = spawn(BRIDGE_BIN, args, {
+              cwd: "/",
+              env: {
+                PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+                HOME: "/nonexistent",
+                OBS_WS_CONFIG: cfgPath,
+              },
+              stdio: ["pipe", "pipe", "pipe"],
+            })
+            let stdout = ""
+            let stderr = ""
+            proc.stdout.on("data", (chunk: Buffer) => {
+              stdout += chunk.toString("utf8")
+            })
+            proc.stderr.on("data", (chunk: Buffer) => {
+              stderr += chunk.toString("utf8")
+            })
+            proc.stdin.end(`${JSON.stringify({ cmd: "toggle_mic" })}\n`)
+            proc.once("exit", (code) => resume(Effect.succeed({ code, stdout, stderr })))
+          },
+        )
+
+      const help = yield* runCli(["--help"])
+      expect(help.code).toBe(0)
+      expect(help.stdout).toContain("usage:")
+
+      const conflict = yield* runCli(["--status", "--watch"])
+      expect(conflict.code).toBe(2)
+      expect(conflict.stderr).toContain("usage:")
+
+      const dangling = yield* runCli(["--watch", "--mic-input"])
+      expect(dangling.code).toBe(2)
+      expect(dangling.stderr).toContain("Missing value for --mic-input")
+
+      const unknown = yield* runCli(["--watch", "--unknown-flag"])
+      expect(unknown.code).toBe(2)
+      expect(unknown.stderr).toContain("Unknown argument: --unknown-flag")
+
+      expect(srv.requestsOf("ToggleInputMute")).toHaveLength(0)
+    }).pipe(Effect.scoped),
   )
 
   it("sanitizes markup brackets and keeps streamModeSupported false for obs-only state in Store.js", () => {

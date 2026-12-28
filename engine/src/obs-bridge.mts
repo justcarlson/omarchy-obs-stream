@@ -7,7 +7,7 @@
  */
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Cause, Effect, Fiber, Layer, Option, Queue, Schema, Stdio, Stream } from "effect"
-import { parseArgs } from "./cli.ts"
+import { formatUsage, parseArgs } from "./cli.ts"
 import { Obs, type ActionResult } from "./obs.ts"
 import { Paths } from "./paths.ts"
 import { ActionMessage, decodeInboundLine, ObsState } from "./protocol.ts"
@@ -33,11 +33,26 @@ const toActionMessage = (result: ActionResult) =>
 const program = Effect.gen(function* () {
   const stdio = yield* Stdio.Stdio
   const cli = parseArgs(yield* stdio.args)
+  if (cli.command === "help") {
+    yield* Effect.sync(() => {
+      process.stdout.write(formatUsage("obs-bridge"))
+    })
+    return
+  }
+  if (cli.command === "usage") {
+    yield* Effect.sync(() => {
+      if (cli.error !== undefined) process.stderr.write(`obs-bridge: ${cli.error}\n`)
+      process.stderr.write(formatUsage("obs-bridge"))
+      process.exitCode = 2
+    })
+    return
+  }
 
   const live = Obs.layer({
     micInput: cli.micInput,
     desktopInput: cli.desktopInput,
     lowerThirdSource: cli.lowerThirdSource,
+    autoReconnect: cli.command === "watch",
   }).pipe(Layer.provideMerge(Paths.layer), Layer.provideMerge(NodeServices.layer))
 
   if (cli.command === "status") {
@@ -60,13 +75,14 @@ const program = Effect.gen(function* () {
       const emit = (message: typeof ObsOnlyOutbound.Type) =>
         Queue.offer(lines, `${encodeObsOutbound(message)}\n`).pipe(Effect.asVoid)
 
-      yield* obs.changes.pipe(
+      // Subscribe synchronously before obs.start so the initial state is emitted once with no duplicate.
+      const stateStream = yield* obs.subscribe
+      yield* stateStream.pipe(
         Stream.runForEach((state) => emit({ type: "state", state })),
         Effect.forkScoped,
       )
       yield* obs.start
       yield* obs.maintain.pipe(Effect.forkScoped)
-      yield* emit({ type: "state", state: yield* obs.state })
 
       const handleLine = (line: string) =>
         Effect.gen(function* () {

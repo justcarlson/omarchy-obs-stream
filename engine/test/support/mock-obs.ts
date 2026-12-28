@@ -41,6 +41,15 @@ export interface MockObsOptions {
   readonly failing?: ReadonlyArray<string>
   /** Request types that fail a specific number of times (when matching a predicate if provided) before succeeding. */
   readonly failHideCount?: number
+  /** Fail `GetInputMute` for this many requests before returning authoritative state. */
+  readonly failMuteCount?: number
+  /** Override `GetSceneItemList` per scene name with custom source items. */
+  readonly sceneItemsByScene?: Record<
+    string,
+    ReadonlyArray<{ sourceName: string; sceneItemId: number; sceneItemEnabled: boolean }>
+  >
+  /** Delay replying to the next `SetInputSettings` request (mutable via `state`). */
+  readonly delayNextSetInputSettingsMs?: number
   /** Request types that mutate OBS state then drop the client socket before replying. */
   readonly dropAfterRequest?: ReadonlyArray<string>
 }
@@ -95,6 +104,13 @@ export interface MockObs {
     lowerThirdEnabled: boolean
     lowerThirdUrl: string
     identified: number
+    sceneItemsByScene: Map<
+      string,
+      Array<{ sourceName: string; sceneItemId: number; sceneItemEnabled: boolean }>
+    >
+    remainingHideFailures: number
+    remainingMuteFailures: number
+    delayNextSetInputSettingsMs: number
   }
   readonly requestsOf: (type: string) => ReadonlyArray<Record<string, unknown>>
   readonly pushEvent: (eventType: string, eventData: Record<string, unknown>) => void
@@ -112,10 +128,21 @@ export const startMockObs = (options: MockObsOptions = {}): Effect.Effect<MockOb
     const desktopName = options.desktopName ?? "Desktop Audio"
     const failing = new Set(options.failing ?? [])
     const dropAfter = new Set(options.dropAfterRequest ?? [])
-    let remainingHideFailures = options.failHideCount ?? 0
     const clients = new Set<WsClient>()
     const requests: Array<RecordedRequest> = []
     const frames: Array<string> = []
+    const sceneItemsByScene = new Map<
+      string,
+      Array<{ sourceName: string; sceneItemId: number; sceneItemEnabled: boolean }>
+    >()
+    if (options.sceneItemsByScene !== undefined) {
+      for (const [sceneName, items] of Object.entries(options.sceneItemsByScene)) {
+        sceneItemsByScene.set(
+          sceneName,
+          items.map((item) => ({ ...item })),
+        )
+      }
+    }
     const state = {
       scene: options.scene ?? "Main",
       micMuted: false,
@@ -127,6 +154,10 @@ export const startMockObs = (options: MockObsOptions = {}): Effect.Effect<MockOb
       lowerThirdEnabled: false,
       lowerThirdUrl: "file:///tmp/lower-third.html?name=Alex&role=Host&hold=1",
       identified: 0,
+      sceneItemsByScene,
+      remainingHideFailures: options.failHideCount ?? 0,
+      remainingMuteFailures: options.failMuteCount ?? 0,
+      delayNextSetInputSettingsMs: options.delayNextSetInputSettingsMs ?? 0,
     }
 
     const send = (client: WsClient, value: unknown) => {
@@ -189,10 +220,16 @@ export const startMockObs = (options: MockObsOptions = {}): Effect.Effect<MockOb
               outputTimecode: "00:05:30.200",
             },
           })),
-          Match.when("GetInputMute", () => ({
-            ok: true,
-            response: { inputMuted: data["inputName"] === micName ? state.micMuted : state.desktopMuted },
-          })),
+          Match.when("GetInputMute", () => {
+            if (state.remainingMuteFailures > 0) {
+              state.remainingMuteFailures -= 1
+              return { ok: false, response: {} }
+            }
+            return {
+              ok: true,
+              response: { inputMuted: data["inputName"] === micName ? state.micMuted : state.desktopMuted },
+            }
+          }),
           Match.when("ToggleInputMute", () => {
             const isMic = data["inputName"] === micName
             if (isMic) state.micMuted = !state.micMuted
@@ -241,14 +278,21 @@ export const startMockObs = (options: MockObsOptions = {}): Effect.Effect<MockOb
             event("CurrentProgramSceneChanged", { sceneName: state.scene })
             return { ok: true, response: {} }
           }),
-          Match.when("GetSceneItemList", () => ({
-            ok: true,
-            response: {
-              sceneItems: [
-                { sourceName: "Lower Third", sceneItemId: 7, sceneItemEnabled: state.lowerThirdEnabled },
-              ],
-            },
-          })),
+          Match.when("GetSceneItemList", () => {
+            const sceneName = typeof data["sceneName"] === "string" ? data["sceneName"] : state.scene
+            const custom = state.sceneItemsByScene.get(sceneName)
+            if (custom !== undefined) {
+              return { ok: true, response: { sceneItems: custom.map((item) => ({ ...item })) } }
+            }
+            return {
+              ok: true,
+              response: {
+                sceneItems: [
+                  { sourceName: "Lower Third", sceneItemId: 7, sceneItemEnabled: state.lowerThirdEnabled },
+                ],
+              },
+            }
+          }),
           Match.when("GetInputSettings", () => ({
             ok: true,
             response: { inputSettings: { url: state.lowerThirdUrl } },
@@ -260,9 +304,21 @@ export const startMockObs = (options: MockObsOptions = {}): Effect.Effect<MockOb
           }),
           Match.when("SetSceneItemEnabled", () => {
             const enabled = data["sceneItemEnabled"] === true
-            if (!enabled && remainingHideFailures > 0) {
-              remainingHideFailures -= 1
+            if (!enabled && state.remainingHideFailures > 0) {
+              state.remainingHideFailures -= 1
               return { ok: false, response: {} }
+            }
+            const sceneName = typeof data["sceneName"] === "string" ? data["sceneName"] : state.scene
+            const itemId = Number(data["sceneItemId"])
+            const custom = state.sceneItemsByScene.get(sceneName)
+            if (custom !== undefined) {
+              const found = custom.find((item) => item.sceneItemId === itemId)
+              if (found === undefined) return { ok: false, response: {} }
+              found.sceneItemEnabled = enabled
+              if (found.sourceName === "Lower Third" && sceneName === state.scene) {
+                state.lowerThirdEnabled = enabled
+              }
+              return { ok: true, response: {} }
             }
             state.lowerThirdEnabled = enabled
             return { ok: true, response: {} }
@@ -320,7 +376,7 @@ export const startMockObs = (options: MockObsOptions = {}): Effect.Effect<MockOb
         closeClient(client, 1001, "dropped before reply")
         return
       }
-      send(client, {
+      const reply = {
         op: 7,
         d: {
           requestType: type,
@@ -328,7 +384,14 @@ export const startMockObs = (options: MockObsOptions = {}): Effect.Effect<MockOb
           requestStatus: { result: ok, code: ok ? 100 : 600, comment: ok ? "" : "mock failure" },
           responseData: response,
         },
-      })
+      }
+      if (type === "SetInputSettings" && state.delayNextSetInputSettingsMs > 0) {
+        const delayMs = state.delayNextSetInputSettingsMs
+        state.delayNextSetInputSettingsMs = 0
+        setTimeout(() => send(client, reply), delayMs)
+        return
+      }
+      send(client, reply)
     }
 
     const server = createServer((_req, res) => {
