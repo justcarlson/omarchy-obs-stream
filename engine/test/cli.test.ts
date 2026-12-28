@@ -80,6 +80,15 @@ describe("parseArgs", () => {
       command: "usage",
       error: "Missing value for --mic-input",
     })
+    expect(parseArgs(["--watch", "--desktop-input", "-q"])).toMatchObject({
+      command: "usage",
+      error: "Missing value for --desktop-input",
+    })
+    expect(parseArgs(["--watch", "--desktop-input=-q"])).toMatchObject({
+      command: "watch",
+      error: undefined,
+      desktopInput: "-q",
+    })
     expect(parseArgs(["--watch=false"])).toMatchObject({
       command: "usage",
       error: "Unknown argument: --watch=false",

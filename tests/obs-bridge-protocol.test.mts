@@ -389,8 +389,8 @@ describe("ObsBridgeTimer protocol twins", () => {
 
       yield* send(actor, { type: "CONNECT" })
       yield* waitFor(actor, (snap) => snap.matches("connected"), { timeout: "2 seconds" })
-      yield* sendAndAwait(actor, { type: "TOGGLE_SENT" })
-      yield* sendAndAwait(actor, { type: "TOGGLE_FAILED_UNKNOWN" })
+      yield* sendAndAwait(actor, { type: "TOGGLE_SENT", target: "mic" })
+      yield* sendAndAwait(actor, { type: "TOGGLE_FAILED_UNKNOWN", target: "mic" })
       expect(actor.getSnapshot().context.toggleUnknown).toBe(true)
 
       yield* sendAndAwait(actor, { type: "DISCONNECTED", generation: 1, error: "" })
@@ -408,6 +408,66 @@ describe("ObsBridgeTimer protocol twins", () => {
       })
       expect(actor.getSnapshot().context.toggleUnknown).toBe(false)
     }).pipe(Effect.scoped),
+  )
+
+  it.live(
+    "does not clear toggleUnknown on an unrelated toggle_record until authoritative mic mute read succeeds",
+    () =>
+      Effect.gen(function* () {
+        const env = yield* makeEnv({
+          obs: { dropAfterRequest: ["ToggleInputMute"] },
+        })
+        const obsLayer = Obs.layer({
+          lowerThirdSource: "Lower Third",
+          reconnectDelayMs: 120,
+        }).pipe(Layer.provideMerge(Paths.layerFor(env.paths)), Layer.provideMerge(NodeServices.layer))
+
+        yield* Effect.gen(function* () {
+          const obs = yield* Obs
+          const seenStates: Array<ObsState> = []
+          yield* obs.changes.pipe(
+            Stream.runForEach((s) => Effect.sync(() => seenStates.push(s))),
+            Effect.forkScoped,
+          )
+          yield* obs.start
+          yield* obs.maintain.pipe(Effect.forkScoped)
+          yield* eventually("connected", () => seenStates.at(-1)?.connected === true)
+          expect(yield* obs.toggleUnknown).toBe(false)
+
+          // Fail the next GetInputMute (Mic/Aux) during reconnect sync after ToggleInputMute drops the socket.
+          env.obs.state.remainingMuteFailures = 1
+          const lostToggle = yield* obs.command({ cmd: "toggle_mic" })
+          expect(Option.isSome(lostToggle) && lostToggle.value.ok).toBe(false)
+          expect(yield* obs.toggleUnknown).toBe(true)
+
+          yield* eventually(
+            "reconnected with unknown mic state",
+            () => seenStates.at(-1)?.connected === true && env.obs.state.identified >= 2,
+            6000,
+          )
+          expect((yield* obs.state).micAvailable).toBe(false)
+          expect(yield* obs.toggleUnknown).toBe(true)
+
+          // An unrelated recording toggle must not clear toggleUnknown for the failed mic mute toggle.
+          const rec = yield* obs.command({ cmd: "toggle_record" })
+          expect(Option.isSome(rec) && rec.value.ok).toBe(true)
+          expect((yield* obs.state).recording).toBe(true)
+          expect(yield* obs.toggleUnknown).toBe(true)
+
+          // Refresh where GetInputMute(Mic/Aux) still fails must also keep toggleUnknown true.
+          env.obs.state.remainingMuteFailures = 1
+          const failedRefresh = yield* obs.command({ cmd: "refresh" })
+          expect(Option.isSome(failedRefresh) && failedRefresh.value.ok).toBe(true)
+          expect(yield* obs.toggleUnknown).toBe(true)
+
+          // Only an authoritative GetInputMute(Mic/Aux) read clears toggleUnknown and syncs micMuted=true.
+          const okRefresh = yield* obs.command({ cmd: "refresh" })
+          expect(Option.isSome(okRefresh) && okRefresh.value.ok).toBe(true)
+          expect(yield* obs.toggleUnknown).toBe(false)
+          expect((yield* obs.state).micAvailable).toBe(true)
+          expect((yield* obs.state).micMuted).toBe(true)
+        }).pipe(Effect.scoped, Effect.provide(obsLayer))
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   )
 
   it.live("disables automatic reconnect timer when autoReconnect is false", () =>

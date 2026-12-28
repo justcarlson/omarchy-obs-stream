@@ -141,6 +141,26 @@ export const PendingHide = Schema.Struct({
 })
 export type PendingHide = typeof PendingHide.Type
 
+export const ToggleTarget = Schema.Union([
+  Schema.Literal("mic"),
+  Schema.Literal("desktop"),
+  Schema.Literal("stream"),
+  Schema.Literal("record"),
+  Schema.Literal("record_pause"),
+])
+export type ToggleTarget = typeof ToggleTarget.Type
+
+const addUnknownTarget = (
+  current: ReadonlyArray<ToggleTarget>,
+  target: ToggleTarget,
+): ReadonlyArray<ToggleTarget> => (current.includes(target) ? current : [...current, target])
+
+const removeKnownTargets = (
+  current: ReadonlyArray<ToggleTarget>,
+  targets: ReadonlyArray<ToggleTarget>,
+): ReadonlyArray<ToggleTarget> =>
+  targets.length === 0 || current.length === 0 ? current : current.filter((item) => !targets.includes(item))
+
 export const ObsMachineContext = Schema.Struct({
   generation: Schema.Finite,
   connectSeq: Schema.Finite,
@@ -151,6 +171,7 @@ export const ObsMachineContext = Schema.Struct({
   hideInflightGen: Schema.NullOr(Schema.Finite),
   showInflight: Schema.Boolean,
   toggleUnknown: Schema.Boolean,
+  unknownToggles: Schema.Array(ToggleTarget),
   panelOpen: Schema.Boolean,
   lastError: Schema.String,
 })
@@ -171,6 +192,7 @@ export type ConnectOutcome = typeof ConnectOutcome.Type
 const SyncOutcome = Schema.Struct({
   pendingHideStillVisible: Schema.Boolean,
   toggleStateKnown: Schema.Boolean,
+  knownToggleTargets: Schema.optionalKey(Schema.Array(ToggleTarget)),
 })
 export type SyncOutcome = typeof SyncOutcome.Type
 
@@ -178,12 +200,19 @@ export type SyncOutcome = typeof SyncOutcome.Type
 export const isCurrentHideGen = (pending: PendingHide | null, gen: number): pending is PendingHide =>
   pending !== null && pending.gen === gen
 
-export const isToggleAction = (action: string): boolean =>
-  action === "toggle_mic" ||
-  action === "toggle_desktop_mute" ||
-  action === "toggle_stream" ||
-  action === "toggle_record" ||
-  action === "toggle_record_pause"
+export const toggleTargetFor = (action: string): ToggleTarget | undefined =>
+  Option.getOrUndefined(
+    Match.value(action).pipe(
+      Match.when("toggle_mic", () => "mic" as const),
+      Match.when("toggle_desktop_mute", () => "desktop" as const),
+      Match.when("toggle_stream", () => "stream" as const),
+      Match.when("toggle_record", () => "record" as const),
+      Match.when("toggle_record_pause", () => "record_pause" as const),
+      Match.option,
+    ),
+  )
+
+export const isToggleAction = (action: string): boolean => toggleTargetFor(action) !== undefined
 
 export const isHideDue = (
   pending: PendingHide | null,
@@ -245,9 +274,9 @@ export const obsLifecycleSetup = setupEffect({
       HIDE_TIMER_FIRED: Schema.Struct({ gen: Schema.Finite, now: Schema.Finite }),
       HIDE_CONFIRMED: Schema.Struct({ gen: Schema.Finite }),
       HIDE_FAILED: Schema.Struct({ gen: Schema.Finite, retryAt: Schema.Finite }),
-      TOGGLE_SENT: Empty,
-      TOGGLE_CONFIRMED: Empty,
-      TOGGLE_FAILED_UNKNOWN: Empty,
+      TOGGLE_SENT: Schema.Struct({ target: ToggleTarget }),
+      TOGGLE_CONFIRMED: Schema.Struct({ targets: Schema.Array(ToggleTarget) }),
+      TOGGLE_FAILED_UNKNOWN: Schema.Struct({ target: ToggleTarget }),
       PANEL_OPEN_CHANGED: Schema.Struct({ open: Schema.Boolean }),
       SHUTDOWN: Empty,
     },
@@ -278,6 +307,7 @@ export const obsLifecycleSetup = setupEffect({
     hideInflightGen: null,
     showInflight: false,
     toggleUnknown: false,
+    unknownToggles: [],
     panelOpen: false,
     lastError: "",
   }),
@@ -388,6 +418,9 @@ export const obsLifecycleSetup = setupEffect({
             context.pendingHide !== null && event.output.pendingHideStillVisible
               ? { ...context.pendingHide, retryAt: 0 }
               : null
+          const unknownToggles = event.output.toggleStateKnown
+            ? []
+            : removeKnownTargets(context.unknownToggles, event.output.knownToggleTargets ?? [])
           return {
             target: "connected" as const,
             context: {
@@ -396,7 +429,8 @@ export const obsLifecycleSetup = setupEffect({
               pendingHide: nextPending,
               hideInflightGen: null,
               showInflight: false,
-              toggleUnknown: event.output.toggleStateKnown ? false : context.toggleUnknown,
+              unknownToggles,
+              toggleUnknown: unknownToggles.length > 0,
               lastError: "",
             },
           }
@@ -527,15 +561,18 @@ export const obsLifecycleSetup = setupEffect({
             },
           }
         },
-        TOGGLE_SENT: ({ context }) => ({
-          context: { ...context, toggleUnknown: true },
-        }),
-        TOGGLE_CONFIRMED: ({ context }) => ({
-          context: { ...context, toggleUnknown: false },
-        }),
-        TOGGLE_FAILED_UNKNOWN: ({ context }) => ({
-          context: { ...context, toggleUnknown: true },
-        }),
+        TOGGLE_SENT: ({ context, event }) => {
+          const unknownToggles = addUnknownTarget(context.unknownToggles, event.target)
+          return { context: { ...context, unknownToggles, toggleUnknown: unknownToggles.length > 0 } }
+        },
+        TOGGLE_CONFIRMED: ({ context, event }) => {
+          const unknownToggles = removeKnownTargets(context.unknownToggles, event.targets)
+          return { context: { ...context, unknownToggles, toggleUnknown: unknownToggles.length > 0 } }
+        },
+        TOGGLE_FAILED_UNKNOWN: ({ context, event }) => {
+          const unknownToggles = addUnknownTarget(context.unknownToggles, event.target)
+          return { context: { ...context, unknownToggles, toggleUnknown: unknownToggles.length > 0 } }
+        },
         PANEL_OPEN_CHANGED: ({ context, event }) => ({
           context: { ...context, panelOpen: event.open },
         }),
@@ -732,6 +769,7 @@ export class Obs extends Context.Service<
   Obs,
   {
     readonly state: Effect.Effect<ObsState>
+    readonly toggleUnknown: Effect.Effect<boolean>
     readonly changes: Stream.Stream<ObsState>
     readonly subscribe: Effect.Effect<Stream.Stream<ObsState>, never, Scope.Scope>
     readonly start: Effect.Effect<void>
@@ -963,11 +1001,11 @@ export class Obs extends Context.Service<
             recordTimecode: compactTimecode(record.outputTimecode),
           })
           if (wasRecording && !state.recording) set({ chapterCount: 0, lastChapter: "" })
-          return (
-            streamRaw?.outputActive !== undefined &&
-            recordRaw?.outputActive !== undefined &&
-            recordRaw.outputPaused !== undefined
-          )
+          return {
+            streamSynced: streamRaw?.outputActive !== undefined,
+            recordSynced: recordRaw?.outputActive !== undefined,
+            recordPauseSynced: recordRaw?.outputPaused !== undefined,
+          }
         })
 
         const resolveAudioInputs = Effect.gen(function* () {
@@ -1001,7 +1039,7 @@ export class Obs extends Context.Service<
         /** Guard anchor: sync-toggle-guard (re-reads authoritative toggle state from OBS on sync). */
         const syncFullState = Effect.gen(function* () {
           parseScenes(yield* request("GetSceneList"))
-          const outputsSynced = yield* syncOutputStatus
+          const outputs = yield* syncOutputStatus
           yield* resolveAudioInputs
 
           const mic = yield* request("GetInputMute", { inputName: micInput }).pipe(Effect.option)
@@ -1028,7 +1066,21 @@ export class Obs extends Context.Service<
           yield* syncLowerThirdForScene(state.currentScene)
           yield* syncLowerThirdSettings
           lastStatusPoll = yield* Clock.currentTimeMillis
-          return { toggleStateKnown: outputsSynced && micSynced && desktopSynced }
+          const knownToggleTargets: Array<ToggleTarget> = []
+          if (outputs.streamSynced) knownToggleTargets.push("stream")
+          if (outputs.recordSynced) knownToggleTargets.push("record")
+          if (outputs.recordPauseSynced) knownToggleTargets.push("record_pause")
+          if (micSynced) knownToggleTargets.push("mic")
+          if (desktopSynced) knownToggleTargets.push("desktop")
+          return {
+            toggleStateKnown:
+              outputs.streamSynced &&
+              outputs.recordSynced &&
+              outputs.recordPauseSynced &&
+              micSynced &&
+              desktopSynced,
+            knownToggleTargets,
+          }
         })
 
         const offerEvent = (eventGeneration: number, body: unknown) => {
@@ -1183,7 +1235,7 @@ export class Obs extends Context.Service<
                   return yield* new ObsSocketError({ message: "OBS not connected" })
                 }
                 set({ connected: true, error: "" })
-                const { toggleStateKnown } = yield* syncFullState
+                const { toggleStateKnown, knownToggleTargets } = yield* syncFullState
                 let pendingHideStillVisible = false
                 if (pendingHide !== null) {
                   pendingHideStillVisible =
@@ -1191,7 +1243,7 @@ export class Obs extends Context.Service<
                       ? state.lowerThirdVisible
                       : yield* isSceneItemEnabled(pendingHide.scene, pendingHide.itemId)
                 }
-                return { pendingHideStillVisible, toggleStateKnown }
+                return { pendingHideStillVisible, toggleStateKnown, knownToggleTargets }
               }),
             ),
           onDisconnected: (error) => closeConnection(error),
@@ -1680,8 +1732,11 @@ export class Obs extends Context.Service<
                         const activeGen = conn?.generation
                         if (activeGen !== undefined) yield* notifyActorDisconnect(activeGen, "")
                       } else {
-                        if (synced.success.toggleStateKnown) {
-                          yield* send(actorRef, { type: "TOGGLE_CONFIRMED" })
+                        if (synced.success.knownToggleTargets.length > 0) {
+                          yield* sendAndAwait(actorRef, {
+                            type: "TOGGLE_CONFIRMED",
+                            targets: synced.success.knownToggleTargets,
+                          }).pipe(Effect.ignore)
                         }
                         publish()
                       }
@@ -1711,8 +1766,11 @@ export class Obs extends Context.Service<
                     }
                     return Option.some(failure(action, notify, synced.failure.message))
                   }
-                  if (synced.success.toggleStateKnown) {
-                    yield* send(actorRef, { type: "TOGGLE_CONFIRMED" })
+                  if (synced.success.knownToggleTargets.length > 0) {
+                    yield* sendAndAwait(actorRef, {
+                      type: "TOGGLE_CONFIRMED",
+                      targets: synced.success.knownToggleTargets,
+                    }).pipe(Effect.ignore)
                   }
                   publish()
                   return Option.some(toActionResult(action, false, { message: "Refreshed" }))
@@ -1726,11 +1784,23 @@ export class Obs extends Context.Service<
 
             return yield* rpcLock.withPermits(1)(
               Effect.gen(function* () {
-                const toggleCmd = isToggleAction(action)
-                if (toggleCmd) yield* send(actorRef, { type: "TOGGLE_SENT" })
+                const toggleTarget = toggleTargetFor(action)
+                const wasTargetUnknown =
+                  toggleTarget !== undefined &&
+                  actorRef.getSnapshot().context.unknownToggles.includes(toggleTarget)
+                if (toggleTarget !== undefined) {
+                  yield* sendAndAwait(actorRef, { type: "TOGGLE_SENT", target: toggleTarget }).pipe(
+                    Effect.ignore,
+                  )
+                }
                 const result = yield* Effect.result(runCommand(action, cmd))
                 if (Result.isSuccess(result)) {
-                  if (toggleCmd) yield* send(actorRef, { type: "TOGGLE_CONFIRMED" })
+                  if (toggleTarget !== undefined && !wasTargetUnknown) {
+                    yield* sendAndAwait(actorRef, {
+                      type: "TOGGLE_CONFIRMED",
+                      targets: [toggleTarget],
+                    }).pipe(Effect.ignore)
+                  }
                   return Option.some(
                     Option.match(result.success, {
                       onNone: () => failure(action, false, `Unknown command: ${action}`),
@@ -1739,11 +1809,19 @@ export class Obs extends Context.Service<
                   )
                 }
                 if (Predicate.isTagged(result.failure, "ObsSocketError")) {
-                  if (toggleCmd) yield* send(actorRef, { type: "TOGGLE_FAILED_UNKNOWN" })
+                  if (toggleTarget !== undefined) {
+                    yield* sendAndAwait(actorRef, {
+                      type: "TOGGLE_FAILED_UNKNOWN",
+                      target: toggleTarget,
+                    }).pipe(Effect.ignore)
+                  }
                   const activeGen = conn?.generation
                   if (activeGen !== undefined) yield* notifyActorDisconnectAndWait(activeGen, "")
-                } else if (toggleCmd) {
-                  yield* send(actorRef, { type: "TOGGLE_CONFIRMED" })
+                } else if (toggleTarget !== undefined && !wasTargetUnknown) {
+                  yield* sendAndAwait(actorRef, {
+                    type: "TOGGLE_CONFIRMED",
+                    targets: [toggleTarget],
+                  }).pipe(Effect.ignore)
                 }
                 return Option.some(failure(action, notify, cleanStr(result.failure.message, 120)))
               }),
@@ -1880,6 +1958,13 @@ export class Obs extends Context.Service<
                   yield* notifyActorDisconnect(conn.generation, "")
                   return
                 }
+                const pollTargets: Array<ToggleTarget> = []
+                if (polled.success.streamSynced) pollTargets.push("stream")
+                if (polled.success.recordSynced) pollTargets.push("record")
+                if (polled.success.recordPauseSynced) pollTargets.push("record_pause")
+                if (pollTargets.length > 0) {
+                  yield* send(actorRef, { type: "TOGGLE_CONFIRMED", targets: pollTargets })
+                }
                 lastStatusPoll = now
                 publish()
               }),
@@ -1931,6 +2016,7 @@ export class Obs extends Context.Service<
 
         return Obs.of({
           state: Effect.sync(() => state),
+          toggleUnknown: Effect.sync(() => actorRef.getSnapshot().context.toggleUnknown),
           changes: Stream.fromPubSub(pubsub),
           subscribe: Effect.map(PubSub.subscribe(pubsub), (sub) => Stream.fromSubscription(sub)),
           start: ensureConnected.pipe(

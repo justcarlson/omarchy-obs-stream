@@ -55,7 +55,7 @@ function sanitizePlainText(value, limit) {
   s = s.replace(/[\u0000-\u001f\u007f]/g, " ")
   s = s.replace(/[<>]/g, "")
   s = s.replace(/\s+/g, " ").trim()
-  return s.slice(0, maxLen)
+  return Array.from(s).slice(0, maxLen).join("")
 }
 
 function sanitizeStreamMode(value) {

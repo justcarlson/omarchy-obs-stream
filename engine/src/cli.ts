@@ -50,7 +50,7 @@ export const parseArgs = (args: ReadonlyArray<string>): CliArgs => {
     }
     if (arg === flag) {
       const next = args[index + 1]
-      if (next === undefined || next.startsWith("--") || next === "-h") {
+      if (next === undefined || next.startsWith("-")) {
         return usageError(`Missing value for ${flag}`)
       }
       values.set(flag, next)

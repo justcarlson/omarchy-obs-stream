@@ -339,6 +339,10 @@ describe("bin/obs-bridge.mjs parity (port of tests/test_bridge.py)", () => {
       expect(dangling.code).toBe(2)
       expect(dangling.stderr).toContain("Missing value for --mic-input")
 
+      const flagLike = yield* runCli(["--watch", "--desktop-input", "-q"])
+      expect(flagLike.code).toBe(2)
+      expect(flagLike.stderr).toContain("Missing value for --desktop-input")
+
       const unknown = yield* runCli(["--watch", "--unknown-flag"])
       expect(unknown.code).toBe(2)
       expect(unknown.stderr).toContain("Unknown argument: --unknown-flag")
@@ -386,5 +390,47 @@ describe("bin/obs-bridge.mjs parity (port of tests/test_bridge.py)", () => {
     expect(result.secondScene).not.toContain("<")
     expect(result.secondScene).not.toContain(">")
     expect(result.streamModeSupported).toBe(false)
+  })
+
+  it("truncates by Unicode code points in Store.js without splitting surrogate pairs", () => {
+    const source = readFileSync(STORE_JS, "utf8").replace(/^\.pragma library\s*/, "")
+    const context = vm.createContext({})
+    vm.runInContext(source, context)
+    const eightyCodePoints = `${"a".repeat(79)}🎙`
+    const eightyOneCodePoints = `${eightyCodePoints}x`
+    const result = vm.runInContext(
+      `
+      var captured = null;
+      var panel = {
+        startBridge: function() {},
+        stopBridge: function() {},
+        syncFromStore: function(st) { captured = st; },
+        onBridgeAction: function() {}
+      };
+      register(panel);
+      handleLine(JSON.stringify({
+        type: "state",
+        state: {
+          connected: true,
+          lowerThirdName: ${JSON.stringify(eightyCodePoints)}
+        }
+      }));
+      var preserved = captured.lowerThirdName;
+      handleLine(JSON.stringify({
+        type: "state",
+        state: {
+          connected: true,
+          lowerThirdName: ${JSON.stringify(eightyOneCodePoints)}
+        }
+      }));
+      ({ preserved: preserved, truncated: captured.lowerThirdName, direct: sanitizePlainText(${JSON.stringify(eightyOneCodePoints)}, 80) });
+      `,
+      context,
+    ) as { preserved: string; truncated: string; direct: string }
+    expect(result.preserved).toBe(eightyCodePoints)
+    expect(result.truncated).toBe(eightyCodePoints)
+    expect(result.direct).toBe(eightyCodePoints)
+    expect(() => encodeURIComponent(result.preserved)).not.toThrow()
+    expect(() => encodeURIComponent(result.truncated)).not.toThrow()
   })
 })
