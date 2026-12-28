@@ -189,9 +189,9 @@ export const streamModeSetup = setupEffect({
             cloakedWindowCount: result.cloakedWindowCount,
             focusedWindowCloaked: result.focusedWindowCloaked,
           }),
-          onFailure: (error) => ({
+          onFailure: (failure) => ({
             ok: false,
-            message: error.message,
+            message: failure.message,
             cloakedWindowCount: 0,
             focusedWindowCloaked: false,
           }),

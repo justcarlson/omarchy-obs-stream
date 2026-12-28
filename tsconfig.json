@@ -1,29 +1,27 @@
 {
   "compilerOptions": {
-    "target": "ES2022",
-    "module": "Preserve",
-    "moduleDetection": "force",
-    "moduleResolution": "bundler",
-    "lib": ["ES2023"],
-    "types": ["bun", "node"],
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
     "strict": true,
-    "skipLibCheck": true,
-    "noEmit": true,
-    "allowImportingTsExtensions": true,
-    "verbatimModuleSyntax": true,
     "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
     "noUnusedLocals": true,
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
-    "noUncheckedIndexedAccess": true,
-    "plugins": [
-      {
-        "name": "@effect/language-service",
-        "ignoreEffectSuggestionsInTscExitCode": true,
-        "ignoreEffectWarningsInTscExitCode": true,
-        "diagnosticSeverity": { "unstableApiUsage": "off" }
-      }
-    ]
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
+    "types": ["node"],
+    "noEmit": true,
+    "skipLibCheck": false
   },
-  "include": ["engine/src/**/*.ts", "engine/test/**/*.ts", "vitest.config.ts"]
+  "include": [
+    "engine/src/**/*.ts",
+    "engine/src/**/*.mts",
+    "engine/test/**/*.ts",
+    "scripts/**/*.mts",
+    "tests/**/*.mts",
+    "vitest.config.ts"
+  ]
 }

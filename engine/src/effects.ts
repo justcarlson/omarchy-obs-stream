@@ -67,7 +67,7 @@ export class StreamModeEffects extends Context.Service<
         Effect.map((config) => ({ config, plan: buildPlan(config) })),
       )
 
-      const describe = (error: HyprlandError) => error.message
+      const describe = (failure: HyprlandError) => failure.message
 
       const enter = Effect.gen(function* () {
         const { config, plan: cloakPlan } = yield* plan

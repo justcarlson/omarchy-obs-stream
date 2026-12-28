@@ -5,17 +5,25 @@
  * Test-bar gates (see PR body): black-box (wire protocol, OBS state, recovery
  * file and real child process), covers real failure/reconnect/override paths.
  */
-import { BunServices } from "@effect/platform-bun"
-import { it } from "@effect/vitest"
-import { Effect, FileSystem, Layer, Stream } from "effect"
-import { describe, expect } from "vitest"
+import { NodeServices } from "@effect/platform-node"
+import { describe, expect, it } from "@effect/vitest"
+import { Effect, FileSystem, Layer, Option, Result, Schema, Stream } from "effect"
 import { Shell } from "../src/shell.ts"
 import { live, makeEnv, startConnected, type TestEnv } from "./support/harness.ts"
 
+const decodeJsonRecord = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+)
+
 const snapshot = (env: TestEnv) =>
-  env
-    .read(env.paths.snapshot)
-    .pipe(Effect.map((text) => (text._tag === "Some" ? JSON.parse(text.value) : undefined)))
+  env.read(env.paths.snapshot).pipe(
+    Effect.map((text) =>
+      Option.match(text, {
+        onNone: () => undefined,
+        onSome: (raw) => Option.getOrUndefined(decodeJsonRecord(raw)),
+      }),
+    ),
+  )
 
 const closeTo = (actual: number, expected: number) => Math.abs(actual - expected) <= 1e-4
 
@@ -435,7 +443,7 @@ describe("Shell.spawnLines + Hex.layer real child process", () => {
       const missing = yield* shell
         .spawnLines("definitely-not-an-installed-binary-obs-stream", ["--help"])
         .pipe(Stream.runCollect, Effect.result)
-      expect(missing._tag).toBe("Failure")
+      expect(Result.isFailure(missing)).toBe(true)
 
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "obs-stream-hex-proc-" }).pipe(Effect.orDie)
       const script = `${dir}/fake-hex.sh`
@@ -459,6 +467,6 @@ describe("Shell.spawnLines + Hex.layer real child process", () => {
         '{"kind":"state","state":"dictating"}',
         '{"kind":"state","state":"listening"}',
       ])
-    }).pipe(Effect.scoped, Effect.provide(Shell.layer.pipe(Layer.provideMerge(BunServices.layer)))),
+    }).pipe(Effect.scoped, Effect.provide(Shell.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
   )
 })

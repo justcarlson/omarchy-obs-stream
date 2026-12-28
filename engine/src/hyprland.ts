@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Context, Effect, Layer, Option, Result, Schema } from "effect"
 import type { PrivacyConfig, RecoverySnapshot } from "./protocol.ts"
 import { RecoveryStore } from "./recovery.ts"
 import { Shell } from "./shell.ts"
@@ -195,11 +195,8 @@ const decodeClients = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Ar
 const decodeClient = Schema.decodeUnknownEffect(Schema.fromJsonString(Client))
 
 const compile = (rule: WindowRule): RegExp | undefined => {
-  try {
-    return new RegExp(rule.source, "i")
-  } catch {
-    return undefined // RE2-only syntax that JS cannot read: Hyprland still applies it.
-  }
+  const compiled = Effect.runSync(Effect.result(Effect.try(() => new RegExp(rule.source, "i"))))
+  return Result.isSuccess(compiled) ? compiled.success : undefined
 }
 
 const isTagged = (client: Client): boolean => (client.tags ?? []).includes(TAG_NAME)
@@ -246,7 +243,7 @@ export class Hyprland extends Context.Service<
 
       const hyprctl = (args: ReadonlyArray<string>) =>
         shell.run("hyprctl", args).pipe(
-          Effect.mapError((error) => new HyprlandError({ message: error.message })),
+          Effect.mapError((failure) => new HyprlandError({ message: failure.message })),
           Effect.flatMap((result) =>
             result.exitCode === 0 && !failed(result.stdout)
               ? Effect.succeed(result.stdout)
@@ -259,7 +256,9 @@ export class Hyprland extends Context.Service<
         )
 
       const persist = (change: (snapshot: RecoverySnapshot) => RecoverySnapshot) =>
-        store.modify(change).pipe(Effect.mapError((error) => new HyprlandError({ message: error.message })))
+        store
+          .modify(change)
+          .pipe(Effect.mapError((failure) => new HyprlandError({ message: failure.message })))
 
       const enable = (plan: CloakPlan) =>
         Effect.gen(function* () {

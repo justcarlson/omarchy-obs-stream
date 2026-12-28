@@ -1,4 +1,9 @@
 {
+  // Rules and plugin copied from UsefulSoftwareCo/executor (MIT). See scripts/oxlint-plugin-executor.
+  "jsPlugins": [
+    { "name": "executor", "specifier": "./scripts/oxlint-plugin-executor.js" },
+    "@xstate/effect/oxlint",
+  ],
   "rules": {
     "typescript/no-explicit-any": "error",
     "typescript/await-thenable": "error",
@@ -10,14 +15,54 @@
     "eslint/complexity": ["error", 20],
     "eslint/max-depth": ["error", 4],
     "eslint/no-empty": "error",
-    "eslint/no-unused-vars": "error"
+    "eslint/no-unused-vars": "error",
+    "xstate-effect/no-inline-effect": "error",
+    "executor/no-alchemy-stub-stack": "error",
+    "executor/no-vitest-import": "error",
+    "executor/no-conditional-tests": "error",
+    "executor/no-double-cast": "error",
+    "executor/no-effect-escape-hatch": "error",
+    "executor/no-effect-internal-tags": "error",
+    "executor/no-error-constructor": "error",
+    "executor/no-inline-schema-compile": "error",
+    "executor/no-instanceof-error": "error",
+    "executor/no-instanceof-tagged-error": "error",
+    "executor/no-json-parse": "error",
+    "executor/no-manual-tag-check": "error",
+    "executor/no-match-orelse": "error",
+    "executor/no-promise-catch": "error",
+    "executor/no-promise-reject": "error",
+    "executor/no-raw-fetch": "error",
+    "executor/no-redundant-primitive-cast": "error",
+    "executor/no-redundant-error-factory": "error",
+    "executor/no-schema-class": "error",
+    "executor/no-switch-statement": "error",
+    "executor/no-ts-nocheck": "error",
+    "executor/no-try-catch-or-throw": "error",
+    "executor/no-unknown-error-message": "error",
+    "executor/no-unsupported-effect-api": "error",
+    "executor/prefer-effect-predicate": "error",
+    "executor/prefer-schema-inferred-types": "error",
+    "executor/prefer-value-inferred-extension-types": "error",
+    "executor/prefer-yield-tagged-error": "error",
   },
   "overrides": [
     {
-      // The OBS command dispatcher and the fake desktop are flat tables of cases, one branch per command.
       "files": ["engine/src/obs.ts", "engine/test/support/*.ts"],
-      "rules": { "eslint/complexity": "off" }
-    }
+      "rules": { "eslint/complexity": "off" },
+    },
   ],
-  "ignorePatterns": ["node_modules/", ".claude/", ".proof/", "bun.lock", "Store.js", "Panel.qml", "PanelBody.qml"]
+  "ignorePatterns": [
+    "node_modules/",
+    "scripts/oxlint-plugin-executor/",
+    "scripts/oxlint-plugin-executor.js",
+    ".claude/",
+    ".proof/",
+    "bin/",
+    "spec/",
+    "Store.js",
+    "Panel.qml",
+    "PanelBody.qml",
+    "pnpm-lock.yaml",
+  ],
 }

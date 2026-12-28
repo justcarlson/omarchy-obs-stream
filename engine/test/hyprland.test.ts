@@ -11,7 +11,7 @@
  * (hostile input). No source-text checks and no count floors.
  */
 import { Effect } from "effect"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it } from "@effect/vitest"
 import { buildPlan, disableChunk, enableChunk, luaString, planRuleNames, ruleCount } from "../src/hyprland.ts"
 import { live, makeEnv, startConnected } from "./support/harness.ts"
 import { readLua } from "./support/desktop.ts"

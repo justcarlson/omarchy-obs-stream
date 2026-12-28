@@ -7,7 +7,7 @@
  * The Lua reader is strict on purpose: a rule chunk that does not have the exact
  * expected shape is an error, the way a Lua syntax error is in Hyprland.
  */
-import { Cause, Effect, Layer, Queue, Stream } from "effect"
+import { Cause, Effect, Layer, Match, Option, Queue, Result, Stream } from "effect"
 import { Shell, ShellError } from "../../src/shell.ts"
 
 // --- Lua ----------------------------------------------------------------------
@@ -19,8 +19,7 @@ export interface LuaChunk {
   readonly strings: ReadonlyArray<string>
 }
 
-/** Read the string literals of a Lua chunk. Throws on anything a real Lua parser would reject. */
-export const readLua = (chunk: string): LuaChunk => {
+const parseLuaChunk = (chunk: string): Result.Result<LuaChunk, string> => {
   let skeleton = ""
   const strings: Array<string> = []
   let index = 0
@@ -35,8 +34,8 @@ export const readLua = (chunk: string): LuaChunk => {
     let value = ""
     for (;;) {
       const next = chunk[index]
-      if (next === undefined) throw new Error("unfinished string")
-      if (next === "\n" || next === "\r") throw new Error("newline in string")
+      if (next === undefined) return Result.fail("unfinished string")
+      if (next === "\n" || next === "\r") return Result.fail("newline in string")
       index++
       if (next === '"') break
       if (next !== "\\") {
@@ -44,7 +43,7 @@ export const readLua = (chunk: string): LuaChunk => {
         continue
       }
       const escaped = chunk[index]
-      if (escaped === undefined) throw new Error("unfinished escape")
+      if (escaped === undefined) return Result.fail("unfinished escape")
       if (escaped === "\\" || escaped === '"') {
         value += escaped
         index++
@@ -52,17 +51,24 @@ export const readLua = (chunk: string): LuaChunk => {
         let digits = ""
         while (digits.length < 3 && /[0-9]/.test(chunk[index] ?? "")) digits += chunk[index++]
         const code = Number(digits)
-        if (code > 255) throw new Error("decimal escape too large")
+        if (code > 255) return Result.fail("decimal escape too large")
         value += String.fromCharCode(code)
       } else {
-        throw new Error(`invalid escape \\${escaped}`)
+        return Result.fail(`invalid escape \\${escaped}`)
       }
     }
     strings.push(value)
     skeleton += "S"
   }
-  return { skeleton, strings }
+  return Result.succeed({ skeleton, strings })
 }
+
+/** Read the string literals of a Lua chunk. Throws via Effect.runSync on syntax errors. */
+export const readLua = (chunk: string): LuaChunk =>
+  Result.match(parseLuaChunk(chunk), {
+    onSuccess: (lua) => lua,
+    onFailure: (reason) => Effect.runSync(Effect.fail(reason)),
+  })
 
 const LAYER_ON =
   "hl.layer_rule({ name = S, match = { namespace = S }, no_screen_share = true, enabled = true })"
@@ -234,12 +240,9 @@ export const makeDesktop = (options: DesktopOptions = {}): Desktop => {
     const lines = chunk.split("\n")
     const changes: Array<() => void> = []
     for (const line of lines) {
-      let lua: LuaChunk
-      try {
-        lua = readLua(line)
-      } catch (error) {
-        return `error: ${String(error)}`
-      }
+      const parsed = parseLuaChunk(line)
+      if (Result.isFailure(parsed)) return `error: ${parsed.failure}`
+      const lua = parsed.success
       const name = lua.strings[0] ?? ""
       if (lua.skeleton === LAYER_ON) {
         changes.push(() => rules.set(name, { kind: "layer", pattern: lua.strings[1] ?? "" }))
@@ -287,104 +290,113 @@ export const makeDesktop = (options: DesktopOptions = {}): Desktop => {
       if (failure === "exit") return Effect.succeed({ exitCode: 1, stdout: "" })
 
       const key = [command, ...args].join(" ")
-      switch (command) {
-        case "omarchy-shell":
-          if (key === "omarchy-shell notifications isDnd") return Effect.succeed(ok(state.dnd ? "on" : "off"))
-          if (key === "omarchy-shell notifications setDnd on") state.dnd = true
-          else if (key === "omarchy-shell notifications setDnd off") state.dnd = false
-          else if (key === "omarchy-shell notifications dismissAll") state.dismissedNotifications += 1
-          else return Effect.succeed({ exitCode: 2, stdout: "" })
-          return Effect.succeed(ok())
-        case "omarchy-toggle-enabled":
-          if (key === "omarchy-toggle-enabled bar-off") {
-            return Effect.succeed({ exitCode: state.barHidden ? 0 : 1, stdout: "" })
-          }
-          return Effect.succeed({ exitCode: 1, stdout: "" })
-        case "omarchy-toggle-bar":
-          if (key === "omarchy-toggle-bar on") state.barHidden = true
-          else if (key === "omarchy-toggle-bar off") state.barHidden = false
-          else return Effect.succeed({ exitCode: 2, stdout: "" })
-          return Effect.succeed(ok())
-        case "omarchy-toggle-idle":
-          if (key === "omarchy-toggle-idle --status")
-            return Effect.succeed(json({ enabled: state.stayAwake }))
-          if (key === "omarchy-toggle-idle stay-awake") state.stayAwake = true
-          else if (key === "omarchy-toggle-idle allow-idle") state.stayAwake = false
-          else return Effect.succeed({ exitCode: 2, stdout: "" })
-          return Effect.succeed(ok())
-        case "omarchy-toggle-nightlight":
-          return Effect.succeed(
-            json({ enabled: nightlightAtStart.enabled, temperature: nightlightAtStart.temperature }),
-          )
-        case "pactl":
-          if (key === "pactl -f json list sink-inputs") {
-            return Effect.succeed(
-              json(
-                state.sinkInputs.map((input) => ({
-                  index: input.index,
-                  mute: input.mute,
-                  properties: { "application.name": input.app },
-                })),
-              ),
-            )
-          }
-          if (args[0] === "set-sink-input-mute") {
-            const input = state.sinkInputs.find((entry) => String(entry.index) === args[1])
-            if (input === undefined) return Effect.succeed({ exitCode: 1, stdout: "" })
-            input.mute = args[2] === "1"
+      return Option.getOrElse(
+        Match.value(command).pipe(
+          Match.when("omarchy-shell", () => {
+            if (key === "omarchy-shell notifications isDnd")
+              return Effect.succeed(ok(state.dnd ? "on" : "off"))
+            if (key === "omarchy-shell notifications setDnd on") state.dnd = true
+            else if (key === "omarchy-shell notifications setDnd off") state.dnd = false
+            else if (key === "omarchy-shell notifications dismissAll") state.dismissedNotifications += 1
+            else return Effect.succeed({ exitCode: 2, stdout: "" })
             return Effect.succeed(ok())
-          }
-          return Effect.succeed({ exitCode: 2, stdout: "" })
-        case "hyprctl": {
-          if (args[0] === "eval") return Effect.succeed(ok(applyEval(args[1] ?? "")))
-          if (args[0] === "hyprsunset") {
-            if (args[1] === "identity") state.nightlight = "identity"
-            else if (args[1] === "temperature") state.nightlight = Number(args[2])
-            return Effect.succeed(ok("ok"))
-          }
-          if (args[0] === "clients") return Effect.succeed(json(state.clients))
-          if (args[0] === "activewindow") {
-            const focused = state.clients.find((client) => client.address === state.focused)
-            return Effect.succeed(json(focused ?? {}))
-          }
-          if (args[0] === "dispatch" && args[1] === "tagwindow") {
-            const tag = args[2] ?? ""
-            const address = (args[3] ?? "").replace(/^address:/, "")
-            const client = state.clients.find((entry) => entry.address === address)
-            if (client === undefined) return Effect.succeed(ok("No such window found"))
-            const name = tag.slice(1)
-            client.tags = tag.startsWith("+")
-              ? [...new Set([...client.tags, name])]
-              : client.tags.filter((entry) => entry !== name)
-            return Effect.succeed(ok("ok"))
-          }
-          return Effect.succeed({ exitCode: 2, stdout: "" })
-        }
-        case "hex": {
-          if (!hexState.installed) return Effect.fail(new ShellError({ command, message: "not found" }))
-          if (!hexState.running) return Effect.succeed({ exitCode: 3, stdout: "" })
-          if (key === "hex settings get recording_duck_volume --json") {
-            return Effect.succeed(
-              json({
-                version: 6,
-                status: "settings",
-                settings: [
-                  {
-                    key: "recording_duck_volume",
-                    value: hexState.duckVolume,
-                    kind: "number",
-                    writable: true,
-                    available: true,
-                  },
-                ],
-              }),
-            )
-          }
-          return Effect.succeed({ exitCode: 2, stdout: "" })
-        }
-        default:
-          return Effect.fail(new ShellError({ command, message: "not found" }))
-      }
+          }),
+          Match.when("omarchy-toggle-enabled", () => {
+            if (key === "omarchy-toggle-enabled bar-off") {
+              return Effect.succeed({ exitCode: state.barHidden ? 0 : 1, stdout: "" })
+            }
+            return Effect.succeed({ exitCode: 1, stdout: "" })
+          }),
+          Match.when("omarchy-toggle-bar", () => {
+            if (key === "omarchy-toggle-bar on") state.barHidden = true
+            else if (key === "omarchy-toggle-bar off") state.barHidden = false
+            else return Effect.succeed({ exitCode: 2, stdout: "" })
+            return Effect.succeed(ok())
+          }),
+          Match.when("omarchy-toggle-idle", () => {
+            if (key === "omarchy-toggle-idle --status")
+              return Effect.succeed(json({ enabled: state.stayAwake }))
+            if (key === "omarchy-toggle-idle stay-awake") state.stayAwake = true
+            else if (key === "omarchy-toggle-idle allow-idle") state.stayAwake = false
+            else return Effect.succeed({ exitCode: 2, stdout: "" })
+            return Effect.succeed(ok())
+          }),
+          Match.when("omarchy-toggle-nightlight", () =>
+            Effect.succeed(
+              json({ enabled: nightlightAtStart.enabled, temperature: nightlightAtStart.temperature }),
+            ),
+          ),
+          Match.when("pactl", () => {
+            if (key === "pactl -f json list sink-inputs") {
+              return Effect.succeed(
+                json(
+                  state.sinkInputs.map((input) => ({
+                    index: input.index,
+                    mute: input.mute,
+                    properties: { "application.name": input.app },
+                  })),
+                ),
+              )
+            }
+            if (args[0] === "set-sink-input-mute") {
+              const input = state.sinkInputs.find((entry) => String(entry.index) === args[1])
+              if (input === undefined) return Effect.succeed({ exitCode: 1, stdout: "" })
+              input.mute = args[2] === "1"
+              return Effect.succeed(ok())
+            }
+            return Effect.succeed({ exitCode: 2, stdout: "" })
+          }),
+          Match.when("hyprctl", () => {
+            if (args[0] === "eval") return Effect.succeed(ok(applyEval(args[1] ?? "")))
+            if (args[0] === "hyprsunset") {
+              if (args[1] === "identity") state.nightlight = "identity"
+              else if (args[1] === "temperature") state.nightlight = Number(args[2])
+              return Effect.succeed(ok("ok"))
+            }
+            if (args[0] === "clients") return Effect.succeed(json(state.clients))
+            if (args[0] === "activewindow") {
+              const focused = state.clients.find((client) => client.address === state.focused)
+              return Effect.succeed(json(focused ?? {}))
+            }
+            if (args[0] === "dispatch" && args[1] === "tagwindow") {
+              const tag = args[2] ?? ""
+              const address = (args[3] ?? "").replace(/^address:/, "")
+              const client = state.clients.find((entry) => entry.address === address)
+              if (client === undefined) return Effect.succeed(ok("No such window found"))
+              const name = tag.slice(1)
+              client.tags = tag.startsWith("+")
+                ? [...new Set([...client.tags, name])]
+                : client.tags.filter((entry) => entry !== name)
+              return Effect.succeed(ok("ok"))
+            }
+            return Effect.succeed({ exitCode: 2, stdout: "" })
+          }),
+          Match.when("hex", () => {
+            if (!hexState.installed) return Effect.fail(new ShellError({ command, message: "not found" }))
+            if (!hexState.running) return Effect.succeed({ exitCode: 3, stdout: "" })
+            if (key === "hex settings get recording_duck_volume --json") {
+              return Effect.succeed(
+                json({
+                  version: 6,
+                  status: "settings",
+                  settings: [
+                    {
+                      key: "recording_duck_volume",
+                      value: hexState.duckVolume,
+                      kind: "number",
+                      writable: true,
+                      available: true,
+                    },
+                  ],
+                }),
+              )
+            }
+            return Effect.succeed({ exitCode: 2, stdout: "" })
+          }),
+          Match.option,
+        ),
+        () => Effect.fail(new ShellError({ command, message: "not found" })),
+      )
     })
 
   const spawnLines = (command: string, args: ReadonlyArray<string>): Stream.Stream<string, ShellError> =>

@@ -1,0 +1,15 @@
+{
+  "safety": [{ "config": "spec/ObsBridgeTimer.cfg", "min_states": 300 }],
+  "liveness": [{ "config": "spec/ObsBridgeTimerLiveness.cfg" }],
+  "weaker": [{ "config": "spec/ObsBridgeTimerClearBeforeHide.cfg", "expected_invariant": "OwedIsFindable" }],
+  "flips": [
+    { "name": "no-resend-guard", "invariant": "NoAutoToggleResend", "spec": "spec/ObsBridgeTimer.tla" },
+    {
+      "name": "sync-toggle-guard",
+      "invariant": "KnownMatchesObsWhenSynced",
+      "spec": "spec/ObsBridgeTimer.tla"
+    },
+    { "name": "stale-timer-guard", "invariant": "NoStaleTimerHide", "spec": "spec/ObsBridgeTimer.tla" },
+    { "name": "clear-before-hide-guard", "invariant": "OwedIsFindable", "spec": "spec/ObsBridgeTimer.tla" }
+  ]
+}

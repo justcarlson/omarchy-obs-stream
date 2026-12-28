@@ -4,38 +4,41 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Install pinned dependencies and patch tsc with the Effect language service.
+# Install pinned dependencies.
 setup:
-    bun install --frozen-lockfile
-    ./node_modules/.bin/effect-tsgo patch
+    pnpm install --frozen-lockfile
 
-# Typecheck with the Effect-aware compiler.
+# Typecheck with tsrs --noEmit --fast.
 typecheck:
-    ./node_modules/.bin/tsc --noEmit -p tsconfig.json
+    pnpm run typecheck
 
-# Lint. Warnings fail the run.
+# Lint with executor/* and @xstate/effect/oxlint. Warnings fail the run.
 lint:
-    ./node_modules/.bin/oxlint --type-aware --deny-warnings engine vitest.config.ts
+    pnpm run lint
 
 # Check formatting. Run `just fmt` to fix.
 format:
-    ./node_modules/.bin/oxfmt --check engine vitest.config.ts
+    pnpm run format
 
 fmt:
-    ./node_modules/.bin/oxfmt engine vitest.config.ts
+    pnpm run fmt
 
-# Black-box tests through @effect/vitest, run under Bun (never `bun test`).
+# Run @effect/vitest suites (never `bun test`).
 test:
-    bun --bun ./node_modules/vitest/vitest.mjs run
+    pnpm run test
 
-# Regression suite for the Python bridge that stays as the fallback.
-legacy:
-    python3 tests/test_bridge.py
+# Check TLA+ protocol model (safety, liveness, weaker assumption, guard flips).
+spec:
+    pnpm run spec
 
-# Compile the engine into bin/obs-stream-engine and smoke-test it.
+# Build self-contained bin/obs-bridge.mjs bundle via Rolldown and smoke-test it offline.
 build:
-    bun build --compile engine/src/main.ts --outfile bin/obs-stream-engine
-    ./bin/obs-stream-engine --status | grep -q '"streamModeMode"'
+    pnpm run build
+    bin="$PWD/bin/obs-bridge.mjs" && (cd / && env -i PATH="$PATH" HOME=/nonexistent OBS_WS_CONFIG=/nonexistent "$bin" --status | grep -q '"connected": false')
+
+# Verify committed bin/obs-bridge.mjs matches source cleanly.
+build-check:
+    pnpm run build:check
 
 # Everything CI runs.
-check: typecheck lint format test legacy build
+check: typecheck lint format spec build-check test

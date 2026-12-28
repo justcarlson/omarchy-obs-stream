@@ -1,6 +1,6 @@
 # OBS Stream Controls
 
-An [Omarchy](https://omarchy.org) bar widget and keyboard-driven control panel for OBS Studio over direct OBS WebSocket v5 (`ws://127.0.0.1:4455`), with no Python packages to install.
+An [Omarchy](https://omarchy.org) bar widget and keyboard-driven control panel for OBS Studio over direct OBS WebSocket v5 (`ws://127.0.0.1:4455`), with zero Python dependencies.
 
 ![OBS Stream Controls preview](preview.png)
 
@@ -21,8 +21,7 @@ Plugin ID: `io.github.justcarlson.obs-stream`
 
 - **OBS Studio 28+** with its built-in WebSocket server enabled:
   OBS Studio → **Tools → WebSocket Server Settings → Enable WebSocket server**.
-- **[Bun](https://bun.sh) 1.4+** runs the Stream Mode engine (`bin/obs-stream-bridge`). A compiled `bin/obs-stream-engine` (built with `just build`) needs no Bun at run time.
-- **Python 3** (standard library only) still runs the original `bin/obs-bridge.py`, which stays in the repo unchanged.
+- **[Node.js](https://nodejs.org) 24.22+** runs both the Stream Mode engine (`bin/obs-stream-bridge`) and the self-contained fallback bridge (`bin/obs-bridge.mjs`, bundled with Rolldown and requiring no `node_modules`).
 
 The plugin reads the local WebSocket port and password from OBS Studio's own config (`~/.config/obs-studio/plugin_config/obs-websocket/config.json`, or the Flatpak equivalent) in memory and never prints or logs credentials.
 
@@ -84,7 +83,7 @@ All actions are exposed via `omarchy-shell io.github.justcarlson.obs-stream <met
 
 ## Stream Mode
 
-Stream Mode keeps private things off your stream. The engine (`bin/obs-stream-bridge --watch`) speaks the same NDJSON protocol as the Python bridge, plus the Stream Mode fields and commands below.
+Stream Mode keeps private things off your stream. The engine (`bin/obs-stream-bridge --watch`) speaks the same NDJSON protocol as `bin/obs-bridge.mjs`, plus the Stream Mode fields and commands below.
 
 **Modes** (`streamModeMode`):
 
@@ -146,11 +145,11 @@ Add `"notify": true` to any command to ask the panel for a desktop notification.
 ## Development
 
 ```bash
-just setup   # bun install --frozen-lockfile, patch tsc with the Effect language service
-just check   # typecheck, lint, format, tests, Python bridge tests, build
+just setup   # pnpm install --frozen-lockfile
+just check   # typecheck, lint, format, spec, build freshness, tests
 ```
 
-Tests run through `@effect/vitest` on Bun against a real local WebSocket OBS server and a fake desktop. Do not run them with `bun test`.
+Tests run through `@effect/vitest` on Node against a real local WebSocket OBS server, a fake desktop, and the bundled `bin/obs-bridge.mjs`. Do not run them with `bun test`.
 
 ## Removal
 

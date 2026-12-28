@@ -99,7 +99,7 @@ export class Hex extends Context.Service<
         const dictationEvents = followOnce.pipe(
           Stream.repeat(Schedule.spaced(retryDelay)),
           // `ShellError` means `hex` is missing or cannot spawn: leave the feature quietly off.
-          Stream.catch(() => Stream.empty),
+          Stream.catchTag("ShellError", () => Stream.empty),
           Stream.changesWith((a, b) => a.kind === b.kind),
         )
 

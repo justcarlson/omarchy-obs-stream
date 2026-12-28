@@ -17,7 +17,7 @@ export const cleanStr = (value: unknown, limit: number = MAX_STR_LEN): string =>
     const code = ch.codePointAt(0) ?? 0
     out += code < 32 || code === 127 ? " " : ch
   }
-  return out.trim().slice(0, limit)
+  return Array.from(out.trim()).slice(0, limit).join("")
 }
 
 /** `HH:MM:SS.mmm` becomes `MM:SS`, or `H:MM:SS` when the hour part is non-zero. */

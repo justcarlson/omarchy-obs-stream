@@ -71,7 +71,7 @@ export class RecoveryStore extends Context.Service<
             yield* writeAtomic(path, encodeSnapshot(next), 0o600)
           }).pipe(
             Effect.provideService(FileSystem.FileSystem, fs),
-            Effect.mapError((cause) => new RecoveryError({ message: String(cause) })),
+            Effect.mapError((failure) => new RecoveryError({ message: String(failure) })),
           ),
         )
 

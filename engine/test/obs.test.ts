@@ -6,10 +6,12 @@
  * (black-box), asserts on what OBS received or what the panel would see, and has no
  * source-text checks, no mocked-out engine internals and no count floors.
  */
-import { Effect } from "effect"
-import { describe, expect } from "vitest"
+import { describe, expect } from "@effect/vitest"
+import { Effect, Option, Schema } from "effect"
 import { eventually, live, makeEnv, startConnected, startEngine } from "./support/harness.ts"
 import { SECRET_PASSWORD } from "./support/mock-obs.ts"
+
+const decodeEnvelope = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ op: Schema.Finite })))
 
 describe("OBS client", () => {
   live("connects with auth and reports the OBS state", () =>
@@ -52,7 +54,10 @@ describe("OBS client", () => {
       const engine = yield* startEngine(env)
       // The engine tried: an Identify frame (op 1) reached the server, and the server refused it.
       yield* engine.until("an Identify attempt", () =>
-        env.obs.frames.some((frame) => (JSON.parse(frame) as { op: number }).op === 1),
+        env.obs.frames.some((frame) => {
+          const parsed = decodeEnvelope(frame)
+          return Option.isSome(parsed) && parsed.value.op === 1
+        }),
       )
       yield* engine.until("a state message", () => engine.messages.length > 0)
       expect(engine.state().connected).toBe(false)

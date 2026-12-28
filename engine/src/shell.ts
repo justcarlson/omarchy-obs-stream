@@ -41,24 +41,24 @@ export class Shell extends Context.Service<
           }),
         ).pipe(
           Effect.timeout("5 seconds"),
-          Effect.mapError((cause) => new ShellError({ command, message: String(cause) })),
+          Effect.mapError((failure) => new ShellError({ command, message: String(failure) })),
         )
 
       const spawnLines = (command: string, args: ReadonlyArray<string>): Stream.Stream<string, ShellError> =>
         Stream.unwrap(
           spawner.spawn(ChildProcess.make(command, [...args], { stdin: "ignore", stderr: "ignore" })).pipe(
-            Effect.mapError((cause) => new ShellError({ command, message: String(cause) })),
+            Effect.mapError((failure) => new ShellError({ command, message: String(failure) })),
             Effect.map((handle) => {
               const exitTail = Stream.fromEffect(
                 handle.exitCode.pipe(
-                  Effect.mapError((cause) => new ShellError({ command, message: String(cause) })),
+                  Effect.mapError((failure) => new ShellError({ command, message: String(failure) })),
                   Effect.asVoid,
                 ),
               ).pipe(Stream.drain)
               return handle.stdout.pipe(
                 Stream.decodeText(),
                 Stream.splitLines,
-                Stream.mapError((cause) => new ShellError({ command, message: String(cause) })),
+                Stream.mapError((failure) => new ShellError({ command, message: String(failure) })),
                 Stream.concat(exitTail),
               )
             }),
