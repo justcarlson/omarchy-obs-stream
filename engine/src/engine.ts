@@ -11,6 +11,7 @@ import {
   Fiber,
   FileSystem,
   Layer,
+  Match,
   Option,
   Queue,
   Semaphore,
@@ -282,70 +283,79 @@ export const runWatch = (options: EngineOptions, lines: Stream.Stream<string>) =
         Effect.gen(function* () {
           const notify = cmd.notify ?? false
           const before = actor.getSnapshot().context
-          switch (cmd.cmd) {
-            case "toggle_stream_mode": {
-              const snapshot = yield* sendAndAwait(actor, { type: "TOGGLE_STREAM_MODE" })
-              const context = snapshot.context
-              return Option.some(
-                toAction(cmd.cmd, true, context.active ? "on" : "off", notify, streamModeData(context)),
-              )
-            }
-            case "set_stream_mode": {
-              const mode = cmd.mode
-              if (mode !== "off" && mode !== "auto" && mode !== "manual") {
-                return Option.some(toAction(cmd.cmd, false, "Invalid mode", false))
-              }
-              const snapshot = yield* sendAndAwait(actor, { type: "SET_STREAM_MODE", mode })
-              return Option.some(toAction(cmd.cmd, true, mode, notify, streamModeData(snapshot.context)))
-            }
-            case "toggle_panic": {
-              const clearing = before.panic !== null
-              const snapshot = yield* sendAndAwait(actor, { type: "TOGGLE_PANIC" })
-              const refused = snapshot.context.lastOp.seq > before.lastOp.seq
-              if (clearing && !before.obsConnected) {
-                return Option.some(toAction(cmd.cmd, true, "cleared", notify, { panicActive: false }))
-              }
-              if (refused) {
-                return Option.some(toAction(cmd.cmd, false, snapshot.context.lastOp.message, notify))
-              }
-              yield* awaitOp(before.lastOp.seq)
-              const after = actor.getSnapshot().context
-              const ok = after.lastOp.seq > before.lastOp.seq ? after.lastOp.ok : false
-              return Option.some(
-                toAction(
-                  cmd.cmd,
-                  ok,
-                  ok ? (clearing ? "cleared" : "engaged") : after.lastOp.message,
-                  notify,
-                  { panicActive: after.panic !== null },
-                ),
-              )
-            }
-            case "toggle_window_cloak": {
-              yield* sendAndAwait(actor, { type: "TOGGLE_WINDOW_CLOAK" })
-              yield* awaitOp(before.lastOp.seq)
-              const after = actor.getSnapshot().context
-              const answered = after.lastOp.seq > before.lastOp.seq
-              return Option.some(
-                toAction(
-                  cmd.cmd,
-                  answered && after.lastOp.ok,
-                  answered ? after.lastOp.message : "Timed out",
-                  notify,
-                  {
-                    focusedWindowCloaked: after.focusedWindowCloaked,
-                    cloakedWindowCount: after.cloakedWindowCount,
-                  },
-                ),
-              )
-            }
-            case "hypr_reloaded": {
-              yield* send(actor, { type: "HYPR_RELOADED" })
-              return Option.none()
-            }
-            default:
-              return Option.none()
-          }
+          return yield* Option.getOrElse(
+            Match.value(cmd.cmd).pipe(
+              Match.when("toggle_stream_mode", () =>
+                Effect.gen(function* () {
+                  const snapshot = yield* sendAndAwait(actor, { type: "TOGGLE_STREAM_MODE" })
+                  const context = snapshot.context
+                  return Option.some(
+                    toAction(cmd.cmd, true, context.active ? "on" : "off", notify, streamModeData(context)),
+                  )
+                }),
+              ),
+              Match.when("set_stream_mode", () =>
+                Effect.gen(function* () {
+                  const mode = cmd.mode
+                  if (mode !== "off" && mode !== "auto" && mode !== "manual") {
+                    return Option.some(toAction(cmd.cmd, false, "Invalid mode", false))
+                  }
+                  const snapshot = yield* sendAndAwait(actor, { type: "SET_STREAM_MODE", mode })
+                  return Option.some(toAction(cmd.cmd, true, mode, notify, streamModeData(snapshot.context)))
+                }),
+              ),
+              Match.when("toggle_panic", () =>
+                Effect.gen(function* () {
+                  const clearing = before.panic !== null
+                  const snapshot = yield* sendAndAwait(actor, { type: "TOGGLE_PANIC" })
+                  const refused = snapshot.context.lastOp.seq > before.lastOp.seq
+                  if (clearing && !before.obsConnected) {
+                    return Option.some(toAction(cmd.cmd, true, "cleared", notify, { panicActive: false }))
+                  }
+                  if (refused) {
+                    return Option.some(toAction(cmd.cmd, false, snapshot.context.lastOp.message, notify))
+                  }
+                  yield* awaitOp(before.lastOp.seq)
+                  const after = actor.getSnapshot().context
+                  const ok = after.lastOp.seq > before.lastOp.seq ? after.lastOp.ok : false
+                  return Option.some(
+                    toAction(
+                      cmd.cmd,
+                      ok,
+                      ok ? (clearing ? "cleared" : "engaged") : after.lastOp.message,
+                      notify,
+                      { panicActive: after.panic !== null },
+                    ),
+                  )
+                }),
+              ),
+              Match.when("toggle_window_cloak", () =>
+                Effect.gen(function* () {
+                  yield* sendAndAwait(actor, { type: "TOGGLE_WINDOW_CLOAK" })
+                  yield* awaitOp(before.lastOp.seq)
+                  const after = actor.getSnapshot().context
+                  const answered = after.lastOp.seq > before.lastOp.seq
+                  return Option.some(
+                    toAction(
+                      cmd.cmd,
+                      answered && after.lastOp.ok,
+                      answered ? after.lastOp.message : "Timed out",
+                      notify,
+                      {
+                        focusedWindowCloaked: after.focusedWindowCloaked,
+                        cloakedWindowCount: after.cloakedWindowCount,
+                      },
+                    ),
+                  )
+                }),
+              ),
+              Match.when("hypr_reloaded", () =>
+                send(actor, { type: "HYPR_RELOADED" }).pipe(Effect.as(Option.none<OutboundMessage>())),
+              ),
+              Match.option,
+            ),
+            () => Effect.succeed(Option.none<OutboundMessage>()),
+          )
         }).pipe(
           Effect.orElseSucceed(() => Option.some(toAction(cmd.cmd, false, "Stream Mode is stopping", false))),
         )

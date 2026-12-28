@@ -2,9 +2,14 @@
  * Starts the whole engine against a real mock OBS server and a stateful fake
  * desktop. Everything on disk goes to a temp directory.
  */
-import { BunServices } from "@effect/platform-bun"
+import { NodeServices } from "@effect/platform-node"
 import { it } from "@effect/vitest"
-import { Cause, Effect, Fiber, FileSystem, Layer, Option, Queue, type Scope, Stream } from "effect"
+import { Cause, Effect, Fiber, FileSystem, Layer, Option, Queue, Schema, type Scope, Stream } from "effect"
+
+class HarnessError extends Schema.TaggedError<HarnessError, { readonly brand: unique symbol }>()(
+  "HarnessError",
+  { message: Schema.String },
+) {}
 import { engineLayer } from "../../src/app.ts"
 import { Emitter, runWatch } from "../../src/engine.ts"
 import { Paths, type PathsShape } from "../../src/paths.ts"
@@ -37,10 +42,12 @@ const asText = (value: unknown) => (typeof value === "string" ? value : JSON.str
 
 export const makeEnv = (
   options: EnvOptions = {},
-): Effect.Effect<TestEnv, never, FileSystem.FileSystem | Scope.Scope> =>
+): Effect.Effect<TestEnv, HarnessError, FileSystem.FileSystem | Scope.Scope> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "obs-stream-test-" }).pipe(Effect.orDie)
+    const dir = yield* fs
+      .makeTempDirectoryScoped({ prefix: "obs-stream-test-" })
+      .pipe(Effect.catch((failure) => Effect.fail(new HarnessError({ message: String(failure) }))))
     const obs = yield* mockObs(options.obs)
     const desktop = makeDesktop(options.desktop)
     const paths: PathsShape = {
@@ -54,7 +61,7 @@ export const makeEnv = (
         yield* fs.makeDirectory(path.slice(0, path.lastIndexOf("/")), { recursive: true })
         yield* fs.writeFileString(path, text, { mode })
         yield* fs.chmod(path, mode)
-      }).pipe(Effect.orDie)
+      }).pipe(Effect.ignore)
 
     yield* write(
       paths.obsConfigCandidates[0] ?? "",
@@ -92,7 +99,11 @@ export interface Engine {
   /** Send raw text as one input line. */
   readonly sendRaw: (line: string) => Effect.Effect<void>
   /** Wait until `check` holds. Fails the test when it never does. */
-  readonly until: <A>(label: string, check: () => A | undefined | false, timeout?: number) => Effect.Effect<A>
+  readonly until: <A>(
+    label: string,
+    check: () => A | undefined | false,
+    timeout?: number,
+  ) => Effect.Effect<A, HarnessError>
   /** The newest `state` message. */
   readonly state: () => BridgeState
   /** Close the input and wait for the shutdown rollback to finish. */
@@ -102,7 +113,7 @@ export interface Engine {
   /** Send a command and wait for its action reply. */
   readonly call: (
     command: Record<string, unknown> & { cmd: string },
-  ) => Effect.Effect<Extract<OutboundMessage, { type: "action" }>>
+  ) => Effect.Effect<Extract<OutboundMessage, { type: "action" }>, HarnessError>
 }
 
 /** Poll until `check` returns something truthy, for at most `timeout` ms of real time. */
@@ -110,13 +121,14 @@ export const eventually = <A>(
   label: string,
   check: () => A | undefined | false,
   timeout = 8000,
-): Effect.Effect<A> =>
+): Effect.Effect<A, HarnessError> =>
   Effect.gen(function* () {
     const deadline = Date.now() + timeout
     for (;;) {
       const value = check()
       if (value !== undefined && value !== false) return value
-      if (Date.now() > deadline) return yield* Effect.die(new Error(`Timed out waiting for: ${label}`))
+      if (Date.now() > deadline)
+        return yield* new HarnessError({ message: `Timed out waiting for: ${label}` })
       yield* Effect.sleep("20 millis")
     }
   })
@@ -171,7 +183,9 @@ export const startEngine = (
       until,
       state: () => {
         const state = stateOf()
-        if (state === undefined) throw new Error("no state message yet")
+        if (state === undefined) {
+          return Effect.runSync(Effect.fail(new HarnessError({ message: "no state message yet" })))
+        }
         return state
       },
       stop,
@@ -199,8 +213,8 @@ export const startConnected = (
     return engine
   })
 
-/** A live-clock test (real sockets, real time) with the Bun file system provided. */
+/** A live-clock test (real sockets, real time) with the Node file system provided. */
 export const live = (
   name: string,
   body: () => Effect.Effect<void, unknown, FileSystem.FileSystem | Scope.Scope>,
-) => it.live(name, () => body().pipe(Effect.provide(BunServices.layer)))
+) => it.live(name, () => body().pipe(Effect.provide(NodeServices.layer)))

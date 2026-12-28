@@ -188,14 +188,14 @@ Panel {
   function startBridge() {
     if (!bridgeEnabled) return
     if (!bridgeProc.running) {
-      // Prefer the Bun/Effect stream-mode engine binary when present; fall back
-      // cleanly to the zero-dependency Python bridge until it is installed.
+      // Prefer the Effect stream-mode engine binary when present; fall back
+      // cleanly to the self-contained OBS-only Node ESM bundle.
       var argv = [
         "sh", "-c",
-        'bin="$1"; py="$2"; panic="$3"; shift 3; if [ -x "$bin" ]; then if [ -n "$panic" ]; then exec "$bin" "$@" --panic-scene "$panic"; else exec "$bin" "$@"; fi; else exec python3 "$py" "$@"; fi',
+        'bin="$1"; mjs="$2"; panic="$3"; shift 3; if [ -x "$bin" ]; then if [ -n "$panic" ]; then exec "$bin" "$@" --panic-scene "$panic"; else exec "$bin" "$@"; fi; else exec "$mjs" "$@"; fi',
         "_",
         pluginDir + "/bin/obs-stream-bridge",
-        pluginDir + "/bin/obs-bridge.py",
+        pluginDir + "/bin/obs-bridge.mjs",
         panicSceneSetting,
         "--watch"
       ]

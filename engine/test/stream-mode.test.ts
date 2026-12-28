@@ -7,8 +7,8 @@
  * real boundary (socket, file system) and failure paths covered (fault injection,
  * crash recovery). No source-text checks, no mock tautologies, no count floors.
  */
-import { Effect } from "effect"
-import { describe, expect } from "vitest"
+import { describe, expect } from "@effect/vitest"
+import { Effect, Option, Schema } from "effect"
 import { planRuleNames, buildPlan } from "../src/hyprland.ts"
 import { live, makeEnv, startConnected, startEngine, type Engine, type TestEnv } from "./support/harness.ts"
 
@@ -17,15 +17,29 @@ const CHAT = [
   { index: 12, mute: false, app: "Firefox" },
 ]
 
+const decodeJsonRecord = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+)
+
 const status = (env: TestEnv) =>
-  env
-    .read(env.paths.status)
-    .pipe(Effect.map((text) => (text._tag === "Some" ? JSON.parse(text.value) : undefined)))
+  env.read(env.paths.status).pipe(
+    Effect.map((text) =>
+      Option.match(text, {
+        onNone: () => undefined,
+        onSome: (raw) => Option.getOrUndefined(decodeJsonRecord(raw)),
+      }),
+    ),
+  )
 
 const snapshot = (env: TestEnv) =>
-  env
-    .read(env.paths.snapshot)
-    .pipe(Effect.map((text) => (text._tag === "Some" ? JSON.parse(text.value) : undefined)))
+  env.read(env.paths.snapshot).pipe(
+    Effect.map((text) =>
+      Option.match(text, {
+        onNone: () => undefined,
+        onSome: (raw) => Option.getOrUndefined(decodeJsonRecord(raw)),
+      }),
+    ),
+  )
 
 const waitActive = (engine: Engine, active: boolean) =>
   engine.until(`streamModeActive=${active}`, () => {
@@ -658,8 +672,8 @@ describe("desktop faults", () => {
       expect(state.stayAwakeActive).toBe(true)
       expect(env.desktop.rules.size).toBeGreaterThan(0)
       const saved = yield* snapshot(env)
-      expect(saved.dnd).toBeUndefined()
-      expect(saved.stayAwake).toEqual({ priorActive: false })
+      expect(saved?.["dnd"]).toBeUndefined()
+      expect(saved?.["stayAwake"]).toEqual({ priorActive: false })
       yield* engine.call({ cmd: "set_stream_mode", mode: "off" })
       yield* waitActive(engine, false)
       expect(env.desktop.state.stayAwake).toBe(false)
@@ -699,7 +713,7 @@ describe("desktop faults", () => {
       expect(engine.state().barCloaked).toBe(true)
       expect(env.desktop.state.barHidden).toBe(true)
       // The names were written before the failed call, so a later run can still remove them.
-      expect((yield* snapshot(env)).cloakRules.length).toBeGreaterThan(0)
+      expect((yield* snapshot(env))?.["cloakRules"]).toEqual(expect.arrayContaining([expect.any(String)]))
       env.desktop.fail = () => undefined
       yield* engine.call({ cmd: "set_stream_mode", mode: "off" })
       yield* engine.until("snapshot gone", () => env.desktop.state.dnd === false)

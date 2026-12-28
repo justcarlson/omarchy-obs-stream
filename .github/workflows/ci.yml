@@ -25,12 +25,24 @@ jobs:
           last=$(printf '%s\n' "$body" | tail -n 1)
           [ "$first" = "## Summary" ] || { echo "::error::Start the PR body at ## Summary."; exit 1; }
           case "$last" in "Created with "*) ;; *) echo "::error::End the PR body with the Created with line."; exit 1 ;; esac
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
         with:
-          bun-version: 1.4.5
+          version: 12.31.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24.22.1"
+          cache: pnpm
       - name: Install just
         run: sudo apt-get install -y --no-install-recommends just
-      - name: Install and patch tsc
+      - name: Install dependencies
         run: just setup
-      - name: Typecheck, lint, format, test, build
+      - name: Verify zero Python files remain
+        run: test -z "$(git ls-files '*.py')"
+      - name: Typecheck, lint, format, spec, build freshness, tests
         run: just check
+      - name: Offline bundle smoke test from /
+        run: |
+          bin="$PWD/bin/obs-bridge.mjs"
+          test -x "$bin"
+          head -n 1 "$bin" | grep -qx '#!/usr/bin/env node'
+          (cd / && env -i PATH="$PATH" HOME=/nonexistent OBS_WS_CONFIG=/nonexistent "$bin" --status | grep -q '"connected": false')

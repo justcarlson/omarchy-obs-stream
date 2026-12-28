@@ -1,5 +1,5 @@
-#!/usr/bin/env bun
-import { BunRuntime, BunServices } from "@effect/platform-bun"
+#!/usr/bin/env node
+import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Effect, Layer, Stdio, Stream } from "effect"
 import { engineLayer } from "./app.ts"
 import { parseArgs } from "./cli.ts"
@@ -28,7 +28,7 @@ const program = Effect.gen(function* () {
       lowerThirdSource: cli.lowerThirdSource,
     }),
     Emitter.layerStdout,
-  ).pipe(Layer.provideMerge(Layer.mergeAll(Shell.layer, Paths.layer)), Layer.provideMerge(BunServices.layer))
+  ).pipe(Layer.provideMerge(Layer.mergeAll(Shell.layer, Paths.layer)), Layer.provideMerge(NodeServices.layer))
 
   const options = { panicScene: cli.panicScene }
   const body =
@@ -43,10 +43,10 @@ const program = Effect.gen(function* () {
           stdio.stdin.pipe(
             Stream.decodeText(),
             Stream.splitLines,
-            Stream.catch(() => Stream.empty),
+            Stream.catchCause(() => Stream.empty),
           ),
         )
   yield* body.pipe(Effect.provide(live))
 })
 
-BunRuntime.runMain(program.pipe(Effect.provide(BunServices.layer)))
+NodeRuntime.runMain(program.pipe(Effect.provide(NodeServices.layer)))

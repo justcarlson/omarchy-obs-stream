@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Predicate, Schema } from "effect"
+import { Context, Effect, Layer, Option, Predicate, Result, Schema } from "effect"
 import { RecoveryStore, type RecoveryError } from "./recovery.ts"
 import type { RecoverySnapshot } from "./protocol.ts"
 import { runOk, Shell, ShellError } from "./shell.ts"
@@ -104,9 +104,9 @@ export class Hygiene extends Context.Service<
       const step = (label: string, effect: Effect.Effect<void, unknown>) =>
         effect.pipe(
           Effect.as<ReadonlyArray<string>>([]),
-          Effect.catch((error) =>
+          Effect.catch((failure) =>
             Effect.succeed<ReadonlyArray<string>>([
-              `${label}: ${Predicate.hasProperty(error, "message") ? String(error.message) : String(error)}`,
+              `${label}: ${Predicate.hasProperty(failure, "message") ? String(failure.message) : String(failure)}`,
             ]),
           ),
         )
@@ -208,7 +208,7 @@ export class Hygiene extends Context.Service<
             const done = yield* Effect.result(
               runOk(shell, "pactl", ["set-sink-input-mute", String(target.index), "1"]),
             )
-            if (done._tag === "Failure") failed = done.failure.message
+            if (Result.isFailure(done)) failed = done.failure.message
           }
           if (failed !== "") return yield* new ShellError({ command: "pactl", message: failed })
         }),
@@ -222,7 +222,7 @@ export class Hygiene extends Context.Service<
       const exitChat = (entries: ReadonlyArray<{ readonly index: number; readonly app: string }>) =>
         Effect.gen(function* () {
           const listed = yield* Effect.result(listSinkInputs)
-          if (listed._tag === "Failure") return [`chat-audio: ${listed.failure.message}`]
+          if (Result.isFailure(listed)) return [`chat-audio: ${listed.failure.message}`]
           const remaining: Array<{ readonly index: number; readonly app: string }> = []
           const failures: Array<string> = []
           for (const entry of entries) {
@@ -234,13 +234,13 @@ export class Hygiene extends Context.Service<
             const done = yield* Effect.result(
               runOk(shell, "pactl", ["set-sink-input-mute", String(entry.index), "0"]),
             )
-            if (done._tag === "Failure") {
+            if (Result.isFailure(done)) {
               remaining.push(entry)
               failures.push(`chat-audio: ${done.failure.message}`)
             }
           }
           const saved = yield* Effect.result(store.modify(setSinkInputs(remaining)))
-          if (saved._tag === "Failure") failures.push(`chat-audio: ${saved.failure.message}`)
+          if (Result.isFailure(saved)) failures.push(`chat-audio: ${saved.failure.message}`)
           return failures
         })
 

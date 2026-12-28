@@ -5,7 +5,7 @@
  * and failure paths (no command, empty and dangling flags). No source-text
  * checks and no count floors.
  */
-import { describe, expect, it } from "vitest"
+import { describe, expect, it } from "@effect/vitest"
 import { parseArgs } from "../src/cli.ts"
 
 describe("parseArgs", () => {
