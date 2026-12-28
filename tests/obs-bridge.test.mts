@@ -395,9 +395,18 @@ describe("bin/obs-bridge.mjs parity (port of tests/test_bridge.py)", () => {
   it("truncates by Unicode code points in Store.js without splitting surrogate pairs", () => {
     const source = readFileSync(STORE_JS, "utf8").replace(/^\.pragma library\s*/, "")
     const context = vm.createContext({})
+    vm.runInContext(
+      // Mirror Qt 6.12.1's QML JS engine, where Array.from(string) splits UTF-16 code units.
+      "Array.from = function(s) { return String(s).split(''); }",
+      context,
+    )
     vm.runInContext(source, context)
-    const eightyCodePoints = `${"a".repeat(79)}🎙`
-    const eightyOneCodePoints = `${eightyCodePoints}x`
+    const eightyAscii = "a".repeat(80)
+    const seventyNinePlusEmoji = `${"a".repeat(79)}🎙`
+    const seventyNinePlusEmojiAndX = `${seventyNinePlusEmoji}x`
+    const eightyPlusEmoji = `${eightyAscii}🎙`
+    const hasLoneSurrogate = (s: string) =>
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s)
     const result = vm.runInContext(
       `
       var captured = null;
@@ -412,7 +421,7 @@ describe("bin/obs-bridge.mjs parity (port of tests/test_bridge.py)", () => {
         type: "state",
         state: {
           connected: true,
-          lowerThirdName: ${JSON.stringify(eightyCodePoints)}
+          lowerThirdName: ${JSON.stringify(seventyNinePlusEmoji)}
         }
       }));
       var preserved = captured.lowerThirdName;
@@ -420,17 +429,47 @@ describe("bin/obs-bridge.mjs parity (port of tests/test_bridge.py)", () => {
         type: "state",
         state: {
           connected: true,
-          lowerThirdName: ${JSON.stringify(eightyOneCodePoints)}
+          lowerThirdName: ${JSON.stringify(seventyNinePlusEmojiAndX)}
         }
       }));
-      ({ preserved: preserved, truncated: captured.lowerThirdName, direct: sanitizePlainText(${JSON.stringify(eightyOneCodePoints)}, 80) });
+      var truncatedAfterEmoji = captured.lowerThirdName;
+      handleLine(JSON.stringify({
+        type: "state",
+        state: {
+          connected: true,
+          lowerThirdName: ${JSON.stringify(eightyPlusEmoji)}
+        }
+      }));
+      ({
+        preserved: preserved,
+        truncatedAfterEmoji: truncatedAfterEmoji,
+        truncatedAtBoundary: captured.lowerThirdName,
+        direct: sanitizePlainText(${JSON.stringify(seventyNinePlusEmojiAndX)}, 80),
+        droppedHigh: sanitizePlainText("\\uD83Cok", 80),
+        droppedLow: sanitizePlainText("\\uDF99ok", 80),
+        droppedHighBeforeAscii: sanitizePlainText("\\uD83Cx", 80)
+      });
       `,
       context,
-    ) as { preserved: string; truncated: string; direct: string }
-    expect(result.preserved).toBe(eightyCodePoints)
-    expect(result.truncated).toBe(eightyCodePoints)
-    expect(result.direct).toBe(eightyCodePoints)
-    expect(() => encodeURIComponent(result.preserved)).not.toThrow()
-    expect(() => encodeURIComponent(result.truncated)).not.toThrow()
+    ) as {
+      preserved: string
+      truncatedAfterEmoji: string
+      truncatedAtBoundary: string
+      direct: string
+      droppedHigh: string
+      droppedLow: string
+      droppedHighBeforeAscii: string
+    }
+    expect(result.preserved).toBe(seventyNinePlusEmoji)
+    expect(result.truncatedAfterEmoji).toBe(seventyNinePlusEmoji)
+    expect(result.truncatedAtBoundary).toBe(eightyAscii)
+    expect(result.direct).toBe(seventyNinePlusEmoji)
+    expect(result.droppedHigh).toBe("ok")
+    expect(result.droppedLow).toBe("ok")
+    expect(result.droppedHighBeforeAscii).toBe("x")
+    for (const value of Object.values(result)) {
+      expect(hasLoneSurrogate(value)).toBe(false)
+      expect(() => encodeURIComponent(value)).not.toThrow()
+    }
   })
 })

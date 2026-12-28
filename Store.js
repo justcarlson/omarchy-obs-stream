@@ -47,6 +47,27 @@ var state = {
   barCloaked: false
 }
 
+function sliceCodePoints(s, maxLen) {
+  var out = ""
+  var count = 0
+  for (var i = 0; i < s.length && count < maxLen; i++) {
+    var code = s.charCodeAt(i)
+    if (code >= 0xD800 && code <= 0xDBFF && i + 1 < s.length) {
+      var next = s.charCodeAt(i + 1)
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        out += s.charAt(i) + s.charAt(i + 1)
+        i++
+        count++
+        continue
+      }
+    }
+    if (code >= 0xD800 && code <= 0xDFFF) continue
+    out += s.charAt(i)
+    count++
+  }
+  return out
+}
+
 // Neutralize markup characters before passing untrusted dynamic text into
 // shared Omarchy tooltip/notification/UI sinks that might interpret rich text.
 function sanitizePlainText(value, limit) {
@@ -55,7 +76,7 @@ function sanitizePlainText(value, limit) {
   s = s.replace(/[\u0000-\u001f\u007f]/g, " ")
   s = s.replace(/[<>]/g, "")
   s = s.replace(/\s+/g, " ").trim()
-  return Array.from(s).slice(0, maxLen).join("")
+  return sliceCodePoints(s, maxLen)
 }
 
 function sanitizeStreamMode(value) {
