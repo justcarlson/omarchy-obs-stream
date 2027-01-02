@@ -7,7 +7,7 @@
  */
 import { NodeServices } from "@effect/platform-node"
 import { describe, expect, it } from "@effect/vitest"
-import { Effect, FileSystem, Layer, Option, Result, Schema, Stream } from "effect"
+import { Effect, FileSystem, Layer, Option, Result, Schedule, Schema, Stream } from "effect"
 import { Shell } from "../src/shell.ts"
 import { live, makeEnv, startConnected, type TestEnv } from "./support/harness.ts"
 
@@ -24,6 +24,14 @@ const snapshot = (env: TestEnv) =>
       }),
     ),
   )
+
+const expectSnapshotRemoved = Effect.fnUntraced(function* (env: TestEnv) {
+  const fs = yield* FileSystem.FileSystem
+  const exists = yield* fs
+    .exists(env.paths.snapshot)
+    .pipe(Effect.repeat({ while: (present) => present, schedule: Schedule.spaced("20 millis"), times: 50 }))
+  expect(exists, "recovery snapshot is still on disk").toBe(false)
+})
 
 const closeTo = (actual: number, expected: number) => Math.abs(actual - expected) <= 1e-4
 
@@ -67,10 +75,10 @@ describe("Hex dictation audio ducking", () => {
 
       finishDictation(env)
       yield* engine.until("desktop restored", () => closeTo(env.obs.state.desktopVolumeMul, prior))
-      yield* engine.until("snapshot cleared", () => env.obs.requestsOf("SetInputVolume").length === 2)
+      yield* expectSnapshotRemoved(env)
+      expect(env.obs.requestsOf("SetInputVolume")).toHaveLength(2)
       expect(env.obs.state.desktopMuted).toBe(true)
       expect(env.obs.requestsOf("SetInputMute")).toEqual([])
-      expect(yield* snapshot(env)).toBeUndefined()
     }),
   )
 
@@ -212,18 +220,8 @@ describe("Hex dictation audio ducking", () => {
 
       // User manually drags the OBS Desktop Audio fader while Hex is still dictating.
       env.obs.setDesktopVolume(0.65)
-      yield* engine.until(
-        "recovery snapshot cleared after override",
-        () => env.obs.state.desktopVolumeMul > 0.6,
-      )
-      // Wait for clearRecovery to remove the snapshot.
-      yield* Effect.gen(function* () {
-        for (let attempt = 0; attempt < 50; attempt++) {
-          if ((yield* snapshot(env)) === undefined) return
-          yield* Effect.sleep("20 millis")
-        }
-      })
-      expect(yield* snapshot(env)).toBeUndefined()
+      yield* engine.until("manual volume applied", () => env.obs.state.desktopVolumeMul > 0.6)
+      yield* expectSnapshotRemoved(env)
 
       // Ending dictation must NOT overwrite the user's new 0.65 volume.
       finishDictation(env)
@@ -287,8 +285,8 @@ describe("Hex dictation audio ducking", () => {
 
       yield* engine.until("OBS reconnected", () => engine.state().connected === true, 12_000)
       yield* engine.until("restored after reconnect", () => closeTo(env.obs.state.desktopVolumeMul, 0.9))
-      yield* engine.until("snapshot removed", () => env.obs.requestsOf("SetInputVolume").length === 2)
-      expect(yield* snapshot(env)).toBeUndefined()
+      yield* expectSnapshotRemoved(env)
+      expect(env.obs.requestsOf("SetInputVolume")).toHaveLength(2)
     }),
   )
 
@@ -309,13 +307,7 @@ describe("Hex dictation audio ducking", () => {
       // User changes volume in OBS while disconnected, and Hex is still dictating.
       env.obs.state.desktopVolumeMul = 0.72
       yield* engine.until("OBS reconnected", () => engine.state().connected === true, 12_000)
-      yield* Effect.gen(function* () {
-        for (let attempt = 0; attempt < 50; attempt++) {
-          if ((yield* snapshot(env)) === undefined) return
-          yield* Effect.sleep("20 millis")
-        }
-      })
-      expect(yield* snapshot(env)).toBeUndefined()
+      yield* expectSnapshotRemoved(env)
       expect(closeTo(env.obs.state.desktopVolumeMul, 0.72)).toBe(true)
 
       finishDictation(env)
@@ -429,7 +421,7 @@ describe("Hex dictation audio ducking", () => {
       yield* engine.until("restored to 1.0 after reconnect", () =>
         closeTo(env.obs.state.desktopVolumeMul, 1.0),
       )
-      expect(yield* snapshot(env)).toBeUndefined()
+      yield* expectSnapshotRemoved(env)
     }),
   )
 })
